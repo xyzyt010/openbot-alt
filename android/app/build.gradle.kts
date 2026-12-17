@@ -34,8 +34,8 @@ android {
         applicationId = "com.openbotalt"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 5
+        versionName = "0.1.4"
         // ONNX Runtime ships native libs; keep them extractable so the
         // engine .so files can be loaded from the APK lib dir.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }

@@ -559,7 +559,7 @@ async fn tts_speak(State(st): State<AppState>, h: HeaderMap, Json(body): Json<Va
 async fn settings_get(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Value>, StatusCode> {
     require_auth(&st, &h).await?;
     let cfg = st.cfg.lock().await.clone();
-    Ok(Json(json!({
+    let mut out = json!({
         "stt_model": cfg.stt_model, "groq_key_set": groq_key(&cfg).is_some(),
         "tts_engine": cfg.tts_engine, "tts_voice": cfg.tts_voice, "bot_style": cfg.bot_style, "theme": cfg.theme,
         "stt_always_on_clean_mode": cfg.stt_always_on_clean_mode,
@@ -574,7 +574,36 @@ async fn settings_get(State(st): State<AppState>, h: HeaderMap) -> Result<Json<V
         "dock_visible": cfg.dock_visible, "dock_tuck": cfg.dock_tuck,
         "tts_speed": cfg.tts_speed, "default_harness": cfg.default_harness, "default_model": cfg.default_model,
         "hour_checks": cfg.hour_checks, "keep_running_in_background": cfg.keep_running_in_background,
-    })))
+    });
+    // parity-round fields (settings rebuild)
+    let extra: Vec<(&str, Value)> = vec![
+        ("notify_questions", json!(cfg.notify_questions)), ("notify_approvals", json!(cfg.notify_approvals)),
+        ("notify_signin", json!(cfg.notify_signin)), ("notify_browser_handoffs", json!(cfg.notify_browser_handoffs)),
+        ("notify_routine_results", json!(cfg.notify_routine_results)), ("notify_channel_messages", json!(cfg.notify_channel_messages)),
+        ("notify_thread_replies", json!(cfg.notify_thread_replies)), ("desktop_notifications", json!(cfg.desktop_notifications)),
+        ("notify_preview", json!(cfg.notify_preview)), ("notify_sound", json!(cfg.notify_sound)), ("notify_action_sounds", json!(cfg.notify_action_sounds)),
+        ("notch_enabled", json!(cfg.notch_enabled)), ("notch_additional_displays", json!(cfg.notch_additional_displays)),
+        ("island_local", json!(cfg.island_local)), ("island_remote", json!(cfg.island_remote)), ("island_new_servers", json!(cfg.island_new_servers)),
+        ("notch_width_pct", json!(cfg.notch_width_pct)), ("notch_height_pct", json!(cfg.notch_height_pct)),
+        ("dock_position", json!(cfg.dock_position)), ("dock_display", json!(cfg.dock_display)), ("dock_edge", json!(cfg.dock_edge)),
+        ("dock_size_pct", json!(cfg.dock_size_pct)), ("dock_strip", json!(cfg.dock_strip)), ("dock_finished", json!(cfg.dock_finished)),
+        ("dock_new_msgs", json!(cfg.dock_new_msgs)),
+        ("updates_early_access", json!(cfg.updates_early_access)), ("updates_auto_download", json!(cfg.updates_auto_download)),
+        ("updates_auto_install", json!(cfg.updates_auto_install)), ("updates_allow_members", json!(cfg.updates_allow_members)),
+        ("restore_workspace", json!(cfg.restore_workspace)), ("fast_connection", json!(cfg.fast_connection)),
+        ("keep_awake", json!(cfg.keep_awake)), ("keep_awake_battery", json!(cfg.keep_awake_battery)),
+        ("load_remote_content", json!(cfg.load_remote_content)), ("quick_ack", json!(cfg.quick_ack)), ("commit_coauthor", json!(cfg.commit_coauthor)),
+        ("personality_preset", json!(cfg.personality_preset)), ("personality_instructions", json!(cfg.personality_instructions)),
+        ("agent_timezone", json!(cfg.agent_timezone)), ("agent_turn_limit", json!(cfg.agent_turn_limit)),
+        ("theme_mode", json!(cfg.theme_mode)), ("logo_color", json!(cfg.logo_color)), ("chat_color_pref", json!(cfg.chat_color_pref)),
+        ("bubbles_pref", json!(cfg.bubbles_pref)), ("chat_bg_pref", json!(cfg.chat_bg_pref)), ("backdrop_pref", json!(cfg.backdrop_pref)),
+        ("language_pref", json!(cfg.language_pref)), ("iface_size_pref", json!(cfg.iface_size_pref)), ("iface_font_pref", json!(cfg.iface_font_pref)),
+        ("code_font_pref", json!(cfg.code_font_pref)), ("motion_blur", json!(cfg.motion_blur)), ("motion_faces", json!(cfg.motion_faces)),
+        ("motion_startup", json!(cfg.motion_startup)), ("ext_links", json!(cfg.ext_links)), ("dictation_language", json!(cfg.dictation_language)),
+        ("preferred_langs", json!(cfg.preferred_langs)), ("voice_pause_before", json!(cfg.voice_pause_before)), ("server_name", json!(cfg.server_name)),
+    ];
+    for (k, v) in extra { out[k] = v; }
+    Ok(Json(out))
 }
 
 async fn settings_post(State(st): State<AppState>, h: HeaderMap, Json(body): Json<Value>) -> Result<Json<Value>, StatusCode> {
@@ -609,6 +638,34 @@ async fn settings_post(State(st): State<AppState>, h: HeaderMap, Json(body): Jso
     if let Some(v) = body.get("default_model").and_then(|v| v.as_str()) { cfg.default_model = v.into(); }
     if let Some(v) = body.get("hour_checks").and_then(|v| v.as_bool()) { cfg.hour_checks = v; }
     if let Some(v) = body.get("keep_running_in_background").and_then(|v| v.as_bool()) { cfg.keep_running_in_background = v; }
+    // parity-round fields
+    macro_rules! bfield { ($k:literal, $f:ident) => { if let Some(v) = body.get($k).and_then(|v| v.as_bool()) { cfg.$f = v; } } }
+    macro_rules! sfield { ($k:literal, $f:ident) => { if let Some(v) = body.get($k).and_then(|v| v.as_str()) { cfg.$f = v.into(); } } }
+    macro_rules! ffield { ($k:literal, $f:ident) => { if let Some(v) = body.get($k).and_then(|v| v.as_f64()) { cfg.$f = v; } } }
+    bfield!("notify_questions", notify_questions); bfield!("notify_approvals", notify_approvals);
+    bfield!("notify_signin", notify_signin); bfield!("notify_browser_handoffs", notify_browser_handoffs);
+    bfield!("notify_routine_results", notify_routine_results); bfield!("notify_channel_messages", notify_channel_messages);
+    bfield!("notify_thread_replies", notify_thread_replies); bfield!("desktop_notifications", desktop_notifications);
+    bfield!("notify_preview", notify_preview);
+    sfield!("notify_sound", notify_sound); sfield!("notify_action_sounds", notify_action_sounds);
+    bfield!("notch_enabled", notch_enabled); bfield!("notch_additional_displays", notch_additional_displays);
+    bfield!("island_local", island_local); bfield!("island_remote", island_remote); bfield!("island_new_servers", island_new_servers);
+    ffield!("notch_width_pct", notch_width_pct); ffield!("notch_height_pct", notch_height_pct);
+    sfield!("dock_position", dock_position); sfield!("dock_display", dock_display); sfield!("dock_edge", dock_edge);
+    ffield!("dock_size_pct", dock_size_pct); bfield!("dock_strip", dock_strip); bfield!("dock_finished", dock_finished); bfield!("dock_new_msgs", dock_new_msgs);
+    bfield!("updates_early_access", updates_early_access); bfield!("updates_auto_download", updates_auto_download);
+    bfield!("updates_auto_install", updates_auto_install); bfield!("updates_allow_members", updates_allow_members);
+    bfield!("restore_workspace", restore_workspace); bfield!("fast_connection", fast_connection);
+    bfield!("keep_awake", keep_awake); bfield!("keep_awake_battery", keep_awake_battery);
+    bfield!("load_remote_content", load_remote_content); bfield!("quick_ack", quick_ack); bfield!("commit_coauthor", commit_coauthor);
+    sfield!("personality_preset", personality_preset); sfield!("personality_instructions", personality_instructions);
+    sfield!("agent_timezone", agent_timezone); sfield!("agent_turn_limit", agent_turn_limit);
+    sfield!("theme_mode", theme_mode); sfield!("logo_color", logo_color); sfield!("chat_color_pref", chat_color_pref);
+    sfield!("bubbles_pref", bubbles_pref); sfield!("chat_bg_pref", chat_bg_pref); sfield!("backdrop_pref", backdrop_pref);
+    sfield!("language_pref", language_pref); sfield!("iface_size_pref", iface_size_pref); sfield!("iface_font_pref", iface_font_pref);
+    sfield!("code_font_pref", code_font_pref); bfield!("motion_blur", motion_blur); bfield!("motion_faces", motion_faces); bfield!("motion_startup", motion_startup);
+    sfield!("ext_links", ext_links); sfield!("dictation_language", dictation_language); sfield!("preferred_langs", preferred_langs);
+    sfield!("voice_pause_before", voice_pause_before); sfield!("server_name", server_name);
     cfg.save().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({"ok": true})))
 }

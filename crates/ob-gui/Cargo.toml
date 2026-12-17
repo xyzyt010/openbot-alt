@@ -3,7 +3,7 @@ name = "ob-gui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "OpenBot Alt desktop GUI: native LVGL frontend (SDL2 host), Bloub bot, dynamic-island notch overlay, dictation bar"
+description = "OpenBot Alt desktop GUI: native Slint frontend (native text rendering), Bloub bot, dynamic-island notch, dictation bar"
 
 [[bin]]
 name = "openbot-gui"
@@ -19,21 +19,25 @@ anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 reqwest.workspace = true
+qrcode = "0.14"
 chrono.workspace = true
 futures-util = "0.3"
-# LVGL 9.6 native UI (vendored C engine + SDL2 desktop driver) with a
-# declarative Rust layer: App::view/update + reconciler, same shape as the
-# old Slint model layer. Build needs libclang (bindgen), SDL2 headers/lib
-# and pkg-config — see README "Building the desktop GUI".
-rs_lvgl = { version = "0.8.1", default-features = false, features = ["alloc"] }
-rs_lvgl_sys = { version = "0.8.1", features = ["sdl"] }
-rs_lvgl_ui = { version = "0.8.1", features = [
-    "simulator", "widgets-all", "widget-qrcode", "input-keypad",
-    "fonts-vendored", "font-montserrat-10", "font-montserrat-18",
-    "font-montserrat-20", "font-montserrat-24", "font-montserrat-32",
-] }
+slint = { version = "1.14", features = ["renderer-skia"] }
+i-slint-backend-selector = "1.14"
 
 [features]
 default = []
+tray = ["dep:tray-icon", "dep:muda"]
 # Real always-on mic dictation on desktop: cpal capture + Cohere ONNX engine (ob-stt).
 stt-live = ["dep:ob-stt", "ob-stt/audio", "ob-stt/onnx"]
+
+[dependencies.tray-icon]
+version = "0.21"
+optional = true
+
+[dependencies.muda]
+version = "0.17"
+optional = true
+
+[build-dependencies]
+slint-build = "1.14"

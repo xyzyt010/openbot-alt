@@ -1,0 +1,46 @@
+// OpenBot Alt design tokens — single source for colour/shape/spacing.
+// Every surface in app.slint binds to Theme.* (no ad-hoc hex in layout code).
+// Dark is the default; `Theme.dark = false` switches the whole palette to
+// light (Appearance → Theme). Rust mirrors config `theme` into Theme.dark.
+export global Theme {
+    in-out property <bool> dark: true;
+    // surfaces, dark -> raised
+    out property <color> bg-app: Theme.dark ? #0d0d0d : #f5f5f5;
+    out property <color> bg-rail: Theme.dark ? #0d0d0d : #ececec;
+    out property <color> bg-sidebar: Theme.dark ? #1a1a1a : #ffffff;
+    out property <color> bg-surface: Theme.dark ? #1a1a1a : #ffffff;
+    out property <color> bg-card: Theme.dark ? #212121 : #ffffff;
+    out property <color> bg-input: Theme.dark ? #212121 : #ececec;
+    out property <color> bg-hover: Theme.dark ? #262626 : #e2e2e2;
+    out property <color> bg-active: Theme.dark ? #2e2e2e : #d8d8d8;
+    // lines
+    out property <color> border-subtle: Theme.dark ? #222222 : #e0e0e0;
+    out property <color> border-strong: Theme.dark ? #333333 : #bdbdbd;
+    // text
+    out property <color> text-primary: Theme.dark ? #ffffff : #171717;
+    out property <color> text-secondary: Theme.dark ? #dcdcdc : #3d3d3d;
+    out property <color> text-muted: Theme.dark ? #979797 : #6a6a6a;
+    out property <color> text-faint: Theme.dark ? #7e7e7e : #9a9a9a;
+    // semantics / brand
+    out property <color> accent: #007CF7;
+    out property <color> accent-strong: #0066d6;
+    out property <color> link: Theme.dark ? #42a0ff : #0284c7;
+    out property <color> success: Theme.dark ? #34c98e : #15945c;
+    out property <color> warning: Theme.dark ? #f0b429 : #b97d0a;
+    out property <color> danger: Theme.dark ? #e5484d : #d92d20;
+    out property <color> orange: #f08a24;
+    out property <color> popover: Theme.dark ? #141414 : #ffffff;
+    out property <color> user-bubble: #2b4c7e;
+    out property <color> user-label: #bcd7ff;
+    // shape
+    out property <length> r-sm: 8px;
+    out property <length> r-md: 12px;
+    out property <length> r-lg: 16px;
+    out property <length> r-xl: 20px;
+    // spacing scale
+    out property <length> sp-xs: 4px;
+    out property <length> sp-sm: 8px;
+    out property <length> sp-md: 12px;
+    out property <length> sp-lg: 16px;
+    out property <length> sp-xl: 24px;
+}

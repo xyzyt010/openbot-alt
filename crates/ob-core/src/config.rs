@@ -65,6 +65,128 @@ pub struct Config {
     pub default_harness: String,
     #[serde(default)]
     pub default_model: String,
+    // --- notification kinds (persisted; Failures/Task replies gate the notch) ---
+    #[serde(default = "default_true")]
+    pub notify_questions: bool,
+    #[serde(default = "default_true")]
+    pub notify_approvals: bool,
+    #[serde(default = "default_true")]
+    pub notify_signin: bool,
+    #[serde(default = "default_true")]
+    pub notify_browser_handoffs: bool,
+    #[serde(default = "default_true")]
+    pub notify_routine_results: bool,
+    #[serde(default = "default_true")]
+    pub notify_channel_messages: bool,
+    #[serde(default = "default_true")]
+    pub notify_thread_replies: bool,
+    #[serde(default = "default_true")]
+    pub desktop_notifications: bool,
+    #[serde(default = "default_true")]
+    pub notify_preview: bool,
+    #[serde(default)]
+    pub notify_sound: String,
+    #[serde(default)]
+    pub notify_action_sounds: String,
+    // --- dynamic island ---
+    #[serde(default = "default_true")]
+    pub notch_enabled: bool,
+    #[serde(default = "default_true")]
+    pub notch_additional_displays: bool,
+    #[serde(default = "default_true")]
+    pub island_local: bool,
+    #[serde(default = "default_true")]
+    pub island_remote: bool,
+    #[serde(default = "default_true")]
+    pub island_new_servers: bool,
+    #[serde(default = "default_notch_width_pct")]
+    pub notch_width_pct: f64,
+    #[serde(default = "default_notch_height_pct")]
+    pub notch_height_pct: f64,
+    // --- agent dock ---
+    #[serde(default = "default_dock_position")]
+    pub dock_position: String,
+    #[serde(default = "default_dock_display")]
+    pub dock_display: String,
+    #[serde(default = "default_dock_edge")]
+    pub dock_edge: String,
+    #[serde(default = "default_dock_size_pct")]
+    pub dock_size_pct: f64,
+    #[serde(default)]
+    pub dock_strip: bool,
+    #[serde(default = "default_true")]
+    pub dock_finished: bool,
+    #[serde(default)]
+    pub dock_new_msgs: bool,
+    // --- updates (stored; harness checks are the functional path) ---
+    #[serde(default)]
+    pub updates_early_access: bool,
+    #[serde(default = "default_true")]
+    pub updates_auto_download: bool,
+    #[serde(default)]
+    pub updates_auto_install: bool,
+    #[serde(default = "default_true")]
+    pub updates_allow_members: bool,
+    // --- app behavior / local ---
+    #[serde(default = "default_true")]
+    pub restore_workspace: bool,
+    #[serde(default = "default_true")]
+    pub fast_connection: bool,
+    #[serde(default)]
+    pub keep_awake: bool,
+    #[serde(default)]
+    pub keep_awake_battery: bool,
+    #[serde(default = "default_true")]
+    pub load_remote_content: bool,
+    #[serde(default = "default_true")]
+    pub quick_ack: bool,
+    #[serde(default)]
+    pub commit_coauthor: bool,
+    #[serde(default = "default_personality_preset")]
+    pub personality_preset: String,
+    #[serde(default)]
+    pub personality_instructions: String,
+    #[serde(default = "default_agent_timezone")]
+    pub agent_timezone: String,
+    #[serde(default)]
+    pub agent_turn_limit: String,
+    // --- appearance / misc prefs (stored config; GUI applies what it can) ---
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String, // dark | system | light
+    #[serde(default = "default_logo_color")]
+    pub logo_color: String,
+    #[serde(default = "default_chat_color_pref")]
+    pub chat_color_pref: String,
+    #[serde(default = "default_bubbles_pref")]
+    pub bubbles_pref: String,
+    #[serde(default = "default_chat_bg_pref")]
+    pub chat_bg_pref: String,
+    #[serde(default = "default_backdrop_pref")]
+    pub backdrop_pref: String,
+    #[serde(default = "default_language_pref")]
+    pub language_pref: String,
+    #[serde(default = "default_iface_size_pref")]
+    pub iface_size_pref: String,
+    #[serde(default = "default_iface_font_pref")]
+    pub iface_font_pref: String,
+    #[serde(default = "default_code_font_pref")]
+    pub code_font_pref: String,
+    #[serde(default = "default_true")]
+    pub motion_blur: bool,
+    #[serde(default = "default_true")]
+    pub motion_faces: bool,
+    #[serde(default = "default_true")]
+    pub motion_startup: bool,
+    #[serde(default = "default_ext_links")]
+    pub ext_links: String,
+    #[serde(default = "default_dictation_language")]
+    pub dictation_language: String,
+    #[serde(default = "default_preferred_langs")]
+    pub preferred_langs: String,
+    #[serde(default = "default_voice_pause_before")]
+    pub voice_pause_before: String,
+    #[serde(default)]
+    pub server_name: String,
 }
 
 fn default_true() -> bool { true }
@@ -72,6 +194,28 @@ fn default_send_shortcut() -> String { "enter".into() }
 fn default_sort_chats() -> String { "unread".into() }
 fn default_tts_speed() -> f32 { 1.0 }
 fn default_harness() -> String { "opencode".into() }
+fn default_notch_width_pct() -> f64 { 75.0 }
+fn default_notch_height_pct() -> f64 { 95.0 }
+fn default_dock_position() -> String { "Above other apps".into() }
+fn default_dock_display() -> String { "With the OpenBot window".into() }
+fn default_dock_edge() -> String { "Right".into() }
+fn default_dock_size_pct() -> f64 { 100.0 }
+fn default_personality_preset() -> String { "Friendly".into() }
+fn default_agent_timezone() -> String { "System".into() }
+fn default_theme_mode() -> String { "dark".into() }
+fn default_logo_color() -> String { "#d6adf2".into() }
+fn default_chat_color_pref() -> String { "None".into() }
+fn default_bubbles_pref() -> String { "Solid".into() }
+fn default_chat_bg_pref() -> String { "Default".into() }
+fn default_backdrop_pref() -> String { "None".into() }
+fn default_language_pref() -> String { "System default".into() }
+fn default_iface_size_pref() -> String { "100%".into() }
+fn default_iface_font_pref() -> String { "Default (Inter)".into() }
+fn default_code_font_pref() -> String { "Default".into() }
+fn default_ext_links() -> String { "Default browser".into() }
+fn default_dictation_language() -> String { "Automatic".into() }
+fn default_preferred_langs() -> String { "English".into() }
+fn default_voice_pause_before() -> String { "1 s".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomAcpAgent {
@@ -128,6 +272,64 @@ impl Default for Config {
             tts_speed: 1.0,
             default_harness: default_harness(),
             default_model: String::new(),
+            notify_questions: true,
+            notify_approvals: true,
+            notify_signin: true,
+            notify_browser_handoffs: true,
+            notify_routine_results: true,
+            notify_channel_messages: true,
+            notify_thread_replies: true,
+            desktop_notifications: true,
+            notify_preview: true,
+            notify_sound: String::new(),
+            notify_action_sounds: String::new(),
+            notch_enabled: true,
+            notch_additional_displays: true,
+            island_local: true,
+            island_remote: true,
+            island_new_servers: true,
+            notch_width_pct: default_notch_width_pct(),
+            notch_height_pct: default_notch_height_pct(),
+            dock_position: default_dock_position(),
+            dock_display: default_dock_display(),
+            dock_edge: default_dock_edge(),
+            dock_size_pct: default_dock_size_pct(),
+            dock_strip: false,
+            dock_finished: true,
+            dock_new_msgs: false,
+            updates_early_access: false,
+            updates_auto_download: true,
+            updates_auto_install: false,
+            updates_allow_members: true,
+            restore_workspace: true,
+            fast_connection: true,
+            keep_awake: false,
+            keep_awake_battery: false,
+            load_remote_content: true,
+            quick_ack: true,
+            commit_coauthor: false,
+            personality_preset: default_personality_preset(),
+            personality_instructions: String::new(),
+            agent_timezone: default_agent_timezone(),
+            agent_turn_limit: String::new(),
+            theme_mode: default_theme_mode(),
+            logo_color: default_logo_color(),
+            chat_color_pref: default_chat_color_pref(),
+            bubbles_pref: default_bubbles_pref(),
+            chat_bg_pref: default_chat_bg_pref(),
+            backdrop_pref: default_backdrop_pref(),
+            language_pref: default_language_pref(),
+            iface_size_pref: default_iface_size_pref(),
+            iface_font_pref: default_iface_font_pref(),
+            code_font_pref: default_code_font_pref(),
+            motion_blur: true,
+            motion_faces: true,
+            motion_startup: true,
+            ext_links: default_ext_links(),
+            dictation_language: default_dictation_language(),
+            preferred_langs: default_preferred_langs(),
+            voice_pause_before: default_voice_pause_before(),
+            server_name: String::new(),
         }
     }
 }

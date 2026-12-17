@@ -51,6 +51,11 @@ ICONS = [
     ("keyboard_arrow_down", "KeyboardArrowDown"), ("filter_list", "FilterList"), ("storefront", "Storefront"),
     ("folder", "Folder"), ("flare", "Flare"), ("more_horiz", "MoreHoriz"),
     ("open_in_new", "OpenInNew"),
+    ("dock_to_left", "DockToLeft"), ("keyboard", "Keyboard"), ("auto_awesome_mosaic", "AutoAwesomeMosaic"),
+    ("sentiment_satisfied", "SentimentSatisfied"), ("science", "Science"), ("swap_horiz", "SwapHoriz"),
+    ("layers", "Layers"), ("storage", "Storage"), ("key", "Key"),
+    ("lock_clock", "LockClock"), ("edit_note", "EditNote"), ("folder_copy", "FolderCopy"),
+    ("campaign", "Campaign"), ("star_rate", "StarRate"), ("monitor_heart", "MonitorHeart"),
 ]
 
 TOKEN = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|-?\d*\.?\d+(?:e[-+]?\d+)?")
