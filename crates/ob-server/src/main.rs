@@ -16,13 +16,18 @@ use axum::{
     Json, Router,
 };
 use futures_util::{SinkExt, StreamExt};
-use ob_core::harness::{HarnessRegistry, HarnessInfo};
+use ob_core::auth;
+use ob_core::harness::{self, harness_def, normalize_harness_id, HarnessInfo, HarnessRegistry, ModelInfo};
 use ob_core::protocol::*;
+use ob_core::secrets::SecretStore;
 use ob_core::store::Store;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Mutex as TokioMutex};
+
+mod auth_flows;
 
 #[derive(Clone)]
 struct AppState {
@@ -36,6 +41,89 @@ struct AppState {
     cf_child: Arc<TokioMutex<Option<tokio::process::Child>>>,
     cf_url: Arc<TokioMutex<Option<String>>>,
     model_cache: Arc<TokioMutex<HashMap<String, (std::time::Instant, Vec<ob_core::harness::ModelInfo>)>>>,
+    secrets: Arc<SecretStore>,
+    flows: auth_flows::FlowMap,
+    flow_controls: auth_flows::ControlMap,
+    harness_cache: Arc<TokioMutex<Option<(Instant, Vec<HarnessInfo>)>>>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+fn bad_request(msg: impl Into<String>) -> (StatusCode, Json<Value>) {
+    (StatusCode::BAD_REQUEST, Json(json!({"error": msg.into()})))
+}
+
+fn err_json(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({"error": msg.into()})))
+}
+
+fn flow_ctx(st: &AppState) -> auth_flows::FlowCtx {
+    let hc = st.harness_cache.clone();
+    let mc = st.model_cache.clone();
+    let on_change: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |id: String| {
+        let hc = hc.clone();
+        let mc = mc.clone();
+        tokio::spawn(async move {
+            *hc.lock().await = None;
+            mc.lock().await.remove(&id);
+        });
+    });
+    let reg = st.registry.clone();
+    let installed: Arc<dyn Fn(String) -> bool + Send + Sync> = Arc::new(move |id: String| {
+        harness::harness_def(&id).map(|d| reg.resolve(d).0.is_some()).unwrap_or(false)
+    });
+    auth_flows::FlowCtx {
+        flows: st.flows.clone(),
+        controls: st.flow_controls.clone(),
+        secrets: st.secrets.clone(),
+        tx: st.tx.clone(),
+        on_change,
+        installed,
+    }
+}
+
+async fn invalidate_harness(st: &AppState, id: &str) {
+    *st.harness_cache.lock().await = None;
+    let nid = harness::normalize_harness_id(id).to_string();
+    st.model_cache.lock().await.remove(&nid);
+}
+
+fn publish_auth(st: &AppState, id: &str, state: &HarnessAuthState) {
+    let _ = st.tx.send(ServerEvent {
+        kind: "harness.auth".into(),
+        agent_id: None,
+        payload: json!({"harness_id": id, "auth": state}),
+    });
+}
+
+async fn harness_snapshot(st: &AppState, force: bool) -> Vec<HarnessInfo> {
+    if !force {
+        let guard = st.harness_cache.lock().await;
+        if let Some((at, v)) = guard.as_ref() {
+            if at.elapsed() < Duration::from_secs(12) { return v.clone(); }
+        }
+    }
+    let mut infos = st.registry.detect_all().await;
+    let auths = futures_util::future::join_all(infos.iter().map(|i| {
+        let secrets = st.secrets.clone();
+        let id = i.id.clone();
+        let installed = i.installed;
+        async move {
+            let known = harness::harness_def(&id).is_some();
+            if known {
+                auth::detect(&id, &secrets, installed).await
+            } else {
+                let mut a = HarnessAuthState::default();
+                a.status = if installed { "external".into() } else { "not_installed".into() };
+                a.signed_in = false;
+                a.methods = auth::methods_for("custom-acp");
+                a.sign_in_hint = "Sign in with the agent's own command.".into();
+                a
+            }
+        }
+    })).await;
+    for (info, a) in infos.iter_mut().zip(auths) { info.auth = a; }
+    *st.harness_cache.lock().await = Some((Instant::now(), infos.clone()));
+    infos
 }
 
 fn now_ts() -> i64 { chrono::Utc::now().timestamp() }
@@ -125,38 +213,195 @@ async fn pair(State(st): State<AppState>, Json(req): Json<PairRequest>) -> Resul
 
 async fn harnesses(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Vec<HarnessInfo>>, StatusCode> {
     require_auth(&st, &h).await?;
-    Ok(Json(st.registry.detect_all().await))
+    Ok(Json(harness_snapshot(&st, false).await))
 }
 
-async fn harness_models(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Query(q): Query<HashMap<String, String>>) -> Result<Json<Vec<ob_core::harness::ModelInfo>>, StatusCode> {
-    require_auth(&st, &h).await?;
-    // 5-minute TTL cache; ?refresh=1 forces a live re-pull (GUI Refresh button).
+async fn harness_get(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>) -> Result<Json<HarnessInfo>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    let id = harness::normalize_harness_id(&id).to_string();
+    let infos = harness_snapshot(&st, false).await;
+    infos.into_iter().find(|i| i.id == id).map(Json).ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error": "unknown harness"}))))
+}
+
+async fn harness_models(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Query(q): Query<HashMap<String, String>>) -> Result<Json<Vec<ModelInfo>>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    let id = harness::normalize_harness_id(&id).to_string();
     let refresh = q.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
     if !refresh {
         if let Some((at, c)) = st.model_cache.lock().await.get(&id) {
-            if at.elapsed() < std::time::Duration::from_secs(300) { return Ok(Json(c.clone())); }
+            if at.elapsed() < Duration::from_secs(300) { return Ok(Json(c.clone())); }
         }
     }
-    let models = st.registry.live_models(&id).await;
+    let models = if let Some(def) = harness::harness_def(&id) {
+        st.registry.live_models(def.id).await
+    } else if let Some(c) = st.registry.custom.iter().find(|c| c.id == id) {
+        if let Some(bin) = harness::which(&c.command) {
+            match ob_core::acp::acp_probe_models(&bin, &c.args, &[], Duration::from_secs(20)).await {
+                Ok(list) => list.into_iter().map(|m| {
+                    let mut mi = ModelInfo { harness_id: id.clone(), id: m.id.clone(), name: if m.name.is_empty() { m.id.clone() } else { m.name }, ..Default::default() };
+                    mi.source = "live:acp session/new".into();
+                    mi.reasoning_efforts = m.reasoning_efforts;
+                    mi.fetched_at = now_ts();
+                    mi
+                }).collect(),
+                Err(_) => Vec::new(),
+            }
+        } else { Vec::new() }
+    } else {
+        return Err((StatusCode::NOT_FOUND, Json(json!({"error": "unknown harness"}))));
+    };
     st.model_cache.lock().await.insert(id, (std::time::Instant::now(), models.clone()));
     Ok(Json(models))
 }
 
-async fn harness_check(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>) -> Result<Json<HarnessInfo>, StatusCode> {
-    require_auth(&st, &h).await?;
-    st.registry.check_update(&id).await.map(Json).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+async fn harness_check(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>) -> Result<Json<HarnessInfo>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    let id = harness::normalize_harness_id(&id).to_string();
+    let mut info = st.registry.check_update(&id).await.map_err(|e| bad_request(format!("{e}")))?;
+    info.auth = auth::detect(&id, &st.secrets, info.installed).await;
+    Ok(Json(info))
 }
 
 async fn harness_download(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    let id = harness::normalize_harness_id(&id).to_string();
     match ob_core::harness::download_managed(&id).await {
         Ok(p) => {
-            st.model_cache.lock().await.remove(&id);
+            invalidate_harness(&st, &id).await;
             let _ = st.tx.send(ServerEvent { kind: "harness.update".into(), agent_id: None, payload: json!({"id": id, "binary": p}) });
             Ok(Json(json!({"ok": true, "binary": p})))
         }
-        Err(e) => Err((StatusCode::BAD_REQUEST, Json(json!({"error": format!("{e}")})))),
+        Err(e) => Err(bad_request(format!("{e}"))),
     }
+}
+
+async fn harness_auth_get(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    let id = harness::normalize_harness_id(&id).to_string();
+    let Some(def) = harness::harness_def(&id) else {
+        return Err((StatusCode::NOT_FOUND, Json(json!({"error": "unknown harness"}))));
+    };
+    let installed = st.registry.resolve(def).0.is_some();
+    let state = auth::detect(&id, &st.secrets, installed).await;
+    let flow = auth_flows::active_flow_for(&st.flows, &id).await
+        .or(auth_flows::latest_flow_for(&st.flows, &id).await);
+    Ok(Json(json!({"harness_id": id, "auth": state, "flow": flow})))
+}
+
+async fn harness_auth_start(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Json(req): Json<StartAuthRequest>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    let id = harness::normalize_harness_id(&id).to_string();
+    let Some(def) = harness::harness_def(&id) else {
+        return Err((StatusCode::NOT_FOUND, Json(json!({"error": "unknown harness"}))));
+    };
+    let installed = st.registry.resolve(def).0.is_some();
+    if !installed {
+        return Err(bad_request(format!("{} CLI is not installed", def.name)));
+    }
+    let method_raw = req.method.clone().unwrap_or_default();
+    let method_lc = method_raw.trim().to_lowercase();
+    let method_is_key = matches!(method_lc.as_str(), "api_key" | "api-key" | "apikey" | "key");
+    // API key sign-in: either explicit method or a key provided with the request.
+    if method_is_key || (req.key.is_some() && method_raw.trim().is_empty()) {
+        let Some(key) = req.key.clone().filter(|k| !k.trim().is_empty()) else {
+            return Err(bad_request("API key is required for this sign-in method"));
+        };
+        let state = auth::save_api_key(&id, req.provider.as_deref(), &key, req.label.as_deref(), &st.secrets).await
+            .map_err(|e| bad_request(format!("{e:#}")))?;
+        invalidate_harness(&st, &id).await;
+        publish_auth(&st, &id, &state);
+        return Ok(Json(json!({"ok": true, "flow": null, "auth": state})));
+    }
+    if let Some(active) = auth_flows::active_flow_for(&st.flows, &id).await {
+        let state = auth::detect(&id, &st.secrets, installed).await;
+        return Ok(Json(json!({"ok": true, "flow": active, "auth": state})));
+    }
+    let plan = auth::plan_login(&id, &method_raw, req.provider.as_deref(), req.server.as_deref())
+        .map_err(|e| bad_request(format!("{e:#}")))?;
+    if plan.flow == "api_key" {
+        return Err(bad_request("API key is required for this sign-in method"));
+    }
+    if let auth::LoginKind::External { message } = &plan.kind {
+        return Err(bad_request(message.clone()));
+    }
+    let ctx = flow_ctx(&st);
+    let method_name = if method_raw.trim().is_empty() { plan.flow.clone() } else { method_raw };
+    let flow = auth_flows::start_flow(&ctx, &id, &method_name, req.provider.as_deref(), plan).await
+        .map_err(|e| bad_request(format!("{e:#}")))?;
+    let state = auth::detect(&id, &st.secrets, installed).await;
+    Ok(Json(json!({"ok": true, "flow": flow, "auth": state})))
+}
+
+async fn harness_auth_respond(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Json(req): Json<AuthRespondRequest>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    let id = harness::normalize_harness_id(&id).to_string();
+    let flow = match req.flow_id.as_deref() {
+        Some(fid) => auth_flows::get_flow(&st.flows, fid).await,
+        None => auth_flows::active_flow_for(&st.flows, &id).await,
+    }.ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error": "no active sign-in flow"}))))?;
+    if flow.harness_id != id {
+        return Err(bad_request("flow belongs to a different harness"));
+    }
+    if !flow.active {
+        return Err((StatusCode::CONFLICT, Json(json!({"error": "sign-in flow is no longer active"}))));
+    }
+    let value = req.value.or(req.code).or(req.callback_url).unwrap_or_default();
+    if value.trim().is_empty() {
+        return Err(bad_request("a code or value is required"));
+    }
+    let ctx = flow_ctx(&st);
+    let updated = auth_flows::respond_flow(&ctx, &flow.id, &value).await.map_err(|e| bad_request(format!("{e:#}")))?;
+    let state = auth::detect(&id, &st.secrets, harness::harness_def(&id).map(|d| st.registry.resolve(d).0.is_some()).unwrap_or(false)).await;
+    Ok(Json(json!({"ok": true, "flow": updated, "auth": state})))
+}
+
+async fn harness_auth_cancel(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Json(req): Json<AuthRespondRequest>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    let id = harness::normalize_harness_id(&id).to_string();
+    let flow = match req.flow_id.as_deref() {
+        Some(fid) => auth_flows::get_flow(&st.flows, fid).await,
+        None => auth_flows::active_flow_for(&st.flows, &id).await,
+    }.ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error": "no active sign-in flow"}))))?;
+    let ctx = flow_ctx(&st);
+    let updated = auth_flows::cancel_flow(&ctx, &flow.id).await;
+    invalidate_harness(&st, &id).await;
+    Ok(Json(json!({"ok": true, "flow": updated})))
+}
+
+async fn harness_auth_logout(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Json(req): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    let id = harness::normalize_harness_id(&id).to_string();
+    if harness::harness_def(&id).is_none() {
+        return Err((StatusCode::NOT_FOUND, Json(json!({"error": "unknown harness"}))));
+    }
+    let provider = req.get("provider").and_then(|v| v.as_str());
+    // Cancel any active sign-in before logging out.
+    if let Some(active) = auth_flows::active_flow_for(&st.flows, &id).await {
+        let ctx = flow_ctx(&st);
+        let _ = auth_flows::cancel_flow(&ctx, &active.id).await;
+    }
+    let state = auth::logout(&id, provider, &st.secrets).await.map_err(|e| bad_request(format!("{e:#}")))?;
+    invalidate_harness(&st, &id).await;
+    publish_auth(&st, &id, &state);
+    Ok(Json(json!({"ok": true, "auth": state})))
+}
+
+async fn harness_auth_api_key(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Json(req): Json<SetApiKeyRequest>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    let id = harness::normalize_harness_id(&id).to_string();
+    if harness::harness_def(&id).is_none() {
+        return Err((StatusCode::NOT_FOUND, Json(json!({"error": "unknown harness"}))));
+    }
+    let state = auth::save_api_key(&id, req.provider.as_deref(), &req.key, req.label.as_deref(), &st.secrets).await
+        .map_err(|e| bad_request(format!("{e:#}")))?;
+    invalidate_harness(&st, &id).await;
+    publish_auth(&st, &id, &state);
+    Ok(Json(json!({"ok": true, "auth": state})))
+}
+
+async fn auth_flows_list(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Vec<AuthFlow>>, StatusCode> {
+    require_auth(&st, &h).await?;
+    Ok(Json(auth_flows::list_flows(&st.flows).await))
 }
 
 async fn local_models(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Vec<ob_core::harness::ModelInfo>>, StatusCode> {
@@ -164,39 +409,112 @@ async fn local_models(State(st): State<AppState>, h: HeaderMap) -> Result<Json<V
     Ok(Json(ob_core::harness::probe_local_endpoints().await))
 }
 
+async fn get_agent(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>) -> Result<Json<Agent>, StatusCode> {
+    require_auth(&st, &h).await?;
+    st.store.agent(&id).map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+/// One-shot catalog for the model/harness switcher: cached harness list with
+/// auth state, all cached/fallback model catalogues, and active sign-in flows.
+async fn catalog(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Value>, StatusCode> {
+    require_auth(&st, &h).await?;
+    let harnesses = harness_snapshot(&st, false).await;
+    let mut models = serde_json::Map::new();
+    {
+        let cache = st.model_cache.lock().await;
+        for (id, (_at, list)) in cache.iter() {
+            models.insert(id.clone(), json!(list));
+        }
+    }
+    for info in &harnesses {
+        if !models.contains_key(&info.id) {
+            let fb = harness::fallback_models(&info.id);
+            if !fb.is_empty() { models.insert(info.id.clone(), json!(fb)); }
+        }
+    }
+    let flows = auth_flows::list_flows(&st.flows).await;
+    Ok(Json(json!({
+        "harnesses": harnesses,
+        "models": Value::Object(models),
+        "flows": flows,
+        "protocol_version": PROTOCOL_VERSION,
+    })))
+}
+
 async fn list_agents(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Vec<Agent>>, StatusCode> {
     require_auth(&st, &h).await?; Ok(Json(st.store.agents()))
 }
 
+fn apply_agent_patch(a: &mut Agent, patch: &Value, cfg: &ob_core::Config, st: &AppState) -> Result<(), ()> {
+    if let Some(v) = patch.get("name").and_then(|v| v.as_str()) { if !v.trim().is_empty() { a.name = v.trim().chars().take(120).collect(); } }
+    if let Some(v) = patch.get("instructions").and_then(|v| v.as_str()) { a.instructions = v.chars().take(20_000).collect(); }
+    let mut harness_changed = false;
+    if let Some(v) = patch.get("harness").and_then(|v| v.as_str()) {
+        let norm = normalize_harness_id(v.trim()).to_string();
+        if harness_def(&norm).is_none() && !st.registry.custom.iter().any(|c| c.id == norm) { return Err(()); }
+        if a.harness != norm { a.harness = norm; harness_changed = true; }
+    }
+    if let Some(v) = patch.get("model").and_then(|v| v.as_str()) {
+        a.model = v.trim().chars().take(256).collect();
+    }
+    if harness_changed && patch.get("model").is_none() {
+        let def_default = harness_def(&a.harness).map(|d| d.default_model.to_string()).unwrap_or_default();
+        if !def_default.is_empty() { a.model = def_default; }
+        else if normalize_harness_id(&cfg.default_harness) == a.harness { a.model = cfg.default_model.clone(); }
+    }
+    if let Some(v) = patch.get("reasoning_effort").and_then(|v| v.as_str()) {
+        let e = v.trim().to_lowercase();
+        if !e.is_empty() && e.len() <= 32 { a.reasoning_effort = e; }
+    }
+    if let Some(v) = patch.get("workspace").and_then(|v| v.as_str()) {
+        let v = v.trim();
+        if !v.is_empty() { a.workspace = v.to_string(); let _ = std::fs::create_dir_all(&a.workspace); }
+    }
+    if let Some(v) = patch.get("archived").and_then(|v| v.as_bool()) { a.archived = v; }
+    if let Some(v) = patch.get("avatar_shape").and_then(|v| v.as_str()) { a.avatar_shape = v.into(); }
+    if let Some(v) = patch.get("avatar_expression").and_then(|v| v.as_str()) { a.avatar_expression = v.into(); }
+    if let Some(v) = patch.get("avatar_color").and_then(|v| v.as_str()) { a.avatar_color = Some(v.into()); }
+    if let Some(v) = patch.get("avatar_hue") { a.avatar_hue = v.as_i64().map(|n| n as i32); }
+    Ok(())
+}
+
 async fn create_agent(State(st): State<AppState>, h: HeaderMap, Json(mut a): Json<Agent>) -> Result<Json<Agent>, StatusCode> {
     require_auth(&st, &h).await?;
+    let harness_id = normalize_harness_id(if a.harness.trim().is_empty() { "opencode" } else { a.harness.trim() }).to_string();
+    if harness_def(&harness_id).is_none() && !st.registry.custom.iter().any(|c| c.id == harness_id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    a.harness = harness_id;
     if a.id.is_empty() { a.id = uuid::Uuid::new_v4().to_string(); }
     if a.created_at == 0 { a.created_at = now_ts(); }
     if a.workspace.is_empty() {
         a.workspace = ob_core::data_dir().join("workspaces").join(&a.id).to_string_lossy().into_owned();
     }
     let _ = std::fs::create_dir_all(&a.workspace);
+    let cfg = st.cfg.lock().await.clone();
+    if a.model.trim().is_empty() {
+        let def_default = harness_def(&a.harness).map(|d| d.default_model.to_string()).unwrap_or_default();
+        if !def_default.is_empty() { a.model = def_default; }
+        else if normalize_harness_id(&cfg.default_harness) == a.harness { a.model = cfg.default_model.clone(); }
+    }
+    if a.reasoning_effort.trim().is_empty() { a.reasoning_effort = cfg.default_reasoning_effort.clone(); }
     if a.avatar_seed.is_empty() { a.avatar_seed = a.id.clone(); }
     let seeded = ob_core::bloub::seeded_profile(&a.avatar_seed, a.avatar_hue, a.avatar_color.as_deref());
     if a.avatar_shape.is_empty() { a.avatar_shape = seeded.shape; }
     if a.avatar_expression.is_empty() { a.avatar_expression = seeded.expression; }
     if a.avatar_color.is_none() { a.avatar_color = Some(seeded.color); }
     st.store.put_agent(a.clone()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let _ = st.tx.send(ServerEvent { kind: "agent.updated".into(), agent_id: Some(a.id.clone()), payload: json!({"agent": a}) });
     Ok(Json(a))
 }
 
 async fn update_agent(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Json(patch): Json<Value>) -> Result<Json<Agent>, StatusCode> {
     require_auth(&st, &h).await?;
     let mut a = st.store.agent(&id).ok_or(StatusCode::NOT_FOUND)?;
-    if let Some(v) = patch.get("name").and_then(|v| v.as_str()) { a.name = v.into(); }
-    if let Some(v) = patch.get("model").and_then(|v| v.as_str()) { a.model = v.into(); }
-    if let Some(v) = patch.get("harness").and_then(|v| v.as_str()) { a.harness = v.into(); }
-    if let Some(v) = patch.get("instructions").and_then(|v| v.as_str()) { a.instructions = v.into(); }
-    if let Some(v) = patch.get("avatar_shape").and_then(|v| v.as_str()) { a.avatar_shape = v.into(); }
-    if let Some(v) = patch.get("avatar_expression").and_then(|v| v.as_str()) { a.avatar_expression = v.into(); }
-    if let Some(v) = patch.get("avatar_color").and_then(|v| v.as_str()) { a.avatar_color = Some(v.into()); }
-    if let Some(v) = patch.get("avatar_hue") { a.avatar_hue = v.as_i64().map(|n| n as i32); }
+    let cfg = st.cfg.lock().await.clone();
+    apply_agent_patch(&mut a, &patch, &cfg, &st).map_err(|_| StatusCode::BAD_REQUEST)?;
     st.store.put_agent(a.clone()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let _ = st.tx.send(ServerEvent { kind: "agent.updated".into(), agent_id: Some(a.id.clone()), payload: json!({"agent": a}) });
     Ok(Json(a))
 }
 
@@ -238,6 +556,43 @@ async fn agent_files(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPat
     Ok(Json(out))
 }
 
+fn instructions_file_path(workspace: &str) -> Option<(String, std::path::PathBuf, bool)> {
+    let root = std::path::Path::new(workspace);
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let p = root.join(name);
+        if p.is_file() { return Some((name.to_string(), p, true)); }
+    }
+    Some(("AGENTS.md".to_string(), root.join("AGENTS.md"), false))
+}
+
+async fn agent_instructions_get(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| err_json(s, "unauthorized"))?;
+    let agent = st.store.agent(&id).ok_or_else(|| err_json(StatusCode::NOT_FOUND, "agent not found"))?;
+    let (file_name, path, exists) = instructions_file_path(&agent.workspace)
+        .ok_or_else(|| err_json(StatusCode::BAD_REQUEST, "agent has no workspace"))?;
+    let text = if exists { std::fs::read_to_string(&path).unwrap_or_default() } else { String::new() };
+    Ok(Json(json!({"file_name": file_name, "path": path, "exists": exists, "text": text, "limit": 32_000})))
+}
+
+async fn agent_instructions_put(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Json(body): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| err_json(s, "unauthorized"))?;
+    let agent = st.store.agent(&id).ok_or_else(|| err_json(StatusCode::NOT_FOUND, "agent not found"))?;
+    let text = body.get("text").and_then(|v| v.as_str()).ok_or_else(|| err_json(StatusCode::BAD_REQUEST, "text is required"))?;
+    if text.chars().count() > 32_000 { return Err(err_json(StatusCode::BAD_REQUEST, "instructions file is too large (max 32000 characters)")); }
+    let (_file_name, path, exists) = instructions_file_path(&agent.workspace)
+        .ok_or_else(|| err_json(StatusCode::BAD_REQUEST, "agent has no workspace"))?;
+    if let Some(expected) = body.get("expected").and_then(|v| v.as_str()) {
+        let current = if exists { std::fs::read_to_string(&path).unwrap_or_default() } else { String::new() };
+        if current != expected { return Err(err_json(StatusCode::CONFLICT, "instructions file changed on disk; reload and try again")); }
+    }
+    if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
+    let tmp = path.with_extension("md.tmp");
+    std::fs::write(&tmp, text).map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("write failed: {e}")))?;
+    std::fs::rename(&tmp, &path).map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("rename failed: {e}")))?;
+    let (file_name, _, _) = instructions_file_path(&agent.workspace).unwrap();
+    Ok(Json(json!({"ok": true, "file_name": file_name, "exists": true, "text": text})))
+}
+
 async fn delete_agent(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>) -> Result<Json<Value>, StatusCode> {
     require_auth(&st, &h).await?;
     let removed = st.store.remove_agent(&id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -269,19 +624,32 @@ async fn retry_message(State(st): State<AppState>, h: HeaderMap, AxPath((aid, mi
     st.store.put_message(m.clone()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     st.store.enqueue(&aid, &m.id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let _ = st.tx.send(ServerEvent { kind: "message.queued".into(), agent_id: Some(aid), payload: json!({"id": m.id}) });
+    st.notify.notify_one();
     Ok(Json(m))
 }
 
 async fn send_message(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Json(req): Json<SendMessageRequest>) -> Result<Json<ChatMessage>, StatusCode> {
     require_auth(&st, &h).await?;
     if req.text.trim().is_empty() { return Err(StatusCode::BAD_REQUEST); }
-    let agent = st.store.agent(&id).ok_or(StatusCode::NOT_FOUND)?;
-    let _ = agent;
+    let mut agent = st.store.agent(&id).ok_or(StatusCode::NOT_FOUND)?;
+    // T3-Code-style model/harness/reasoning switching can ride along with a send.
+    if req.harness.is_some() || req.model.is_some() || req.reasoning_effort.is_some() {
+        let mut patch = serde_json::Map::new();
+        if let Some(v) = &req.harness { patch.insert("harness".into(), json!(v)); }
+        if let Some(v) = &req.model { patch.insert("model".into(), json!(v)); }
+        if let Some(v) = &req.reasoning_effort { patch.insert("reasoning_effort".into(), json!(v)); }
+        let patch = Value::Object(patch);
+        let cfg = st.cfg.lock().await.clone();
+        apply_agent_patch(&mut agent, &patch, &cfg, &st).map_err(|_| StatusCode::BAD_REQUEST)?;
+        st.store.put_agent(agent.clone()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let _ = st.tx.send(ServerEvent { kind: "agent.updated".into(), agent_id: Some(agent.id.clone()), payload: json!({"agent": agent}) });
+    }
     let msg = ChatMessage { id: uuid::Uuid::new_v4().to_string(), agent_id: id.clone(), role: "user".into(),
         text: req.text, ts: now_ts(), status: "pending".into() };
     st.store.put_message(msg.clone()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     st.store.enqueue(&id, &msg.id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let _ = st.tx.send(ServerEvent { kind: "message.queued".into(), agent_id: Some(id), payload: json!({"id": msg.id}) });
+    st.notify.notify_one();
     Ok(Json(msg))
 }
 
@@ -542,7 +910,6 @@ async fn tts_download(State(st): State<AppState>, h: HeaderMap, Json(body): Json
 async fn tts_speak(State(st): State<AppState>, h: HeaderMap, Json(body): Json<Value>) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
     require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
     use axum::response::IntoResponse;
-    use ob_tts::TtsEngine;
     let cfg = st.cfg.lock().await.clone();
     let engine_id = body.get("engine").and_then(|v| v.as_str()).unwrap_or(cfg.tts_engine.as_str()).to_string();
     let voice = body.get("voice").and_then(|v| v.as_str()).unwrap_or(cfg.tts_voice.as_str()).to_string();
@@ -573,6 +940,7 @@ async fn settings_get(State(st): State<AppState>, h: HeaderMap) -> Result<Json<V
         "notch_idle": cfg.notch_idle, "notch_greeting": cfg.notch_greeting, "notch_on_top": cfg.notch_on_top,
         "dock_visible": cfg.dock_visible, "dock_tuck": cfg.dock_tuck,
         "tts_speed": cfg.tts_speed, "default_harness": cfg.default_harness, "default_model": cfg.default_model,
+        "default_reasoning_effort": cfg.default_reasoning_effort,
         "hour_checks": cfg.hour_checks, "keep_running_in_background": cfg.keep_running_in_background,
     });
     // parity-round fields (settings rebuild)
@@ -636,6 +1004,7 @@ async fn settings_post(State(st): State<AppState>, h: HeaderMap, Json(body): Jso
     if let Some(v) = body.get("tts_speed").and_then(|v| v.as_f64()) { if v > 0.0 { cfg.tts_speed = v as f32; } }
     if let Some(v) = body.get("default_harness").and_then(|v| v.as_str()) { cfg.default_harness = v.into(); }
     if let Some(v) = body.get("default_model").and_then(|v| v.as_str()) { cfg.default_model = v.into(); }
+    if let Some(v) = body.get("default_reasoning_effort").and_then(|v| v.as_str()) { if !v.trim().is_empty() { cfg.default_reasoning_effort = v.trim().to_lowercase(); } }
     if let Some(v) = body.get("hour_checks").and_then(|v| v.as_bool()) { cfg.hour_checks = v; }
     if let Some(v) = body.get("keep_running_in_background").and_then(|v| v.as_bool()) { cfg.keep_running_in_background = v; }
     // parity-round fields
@@ -721,145 +1090,16 @@ async fn ws_task(socket: axum::extract::ws::WebSocket, st: AppState) {
 
 // ---------- orchestration worker ----------
 
-fn truncate_chars(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
-}
-
-async fn run_prompt(st: &AppState, agent: &Agent, user_text: &str, msg_id: &str) -> anyhow::Result<String> {
-    let def = ob_core::harness::harness_def(&agent.harness);
-    let model = if agent.model.is_empty() { None } else { Some(agent.model.as_str()) };
-    // Persistent-teammate context: agent instructions + recent conversation.
-    // Stateless CLI harnesses (codex exec, claude -p, …) get this prepended;
-    // ACP/C-lain paths get the same text as the prompt; OpenAI-compat gets
-    // structured messages. (Previously instructions/history were ignored.)
-    let history = st.store.messages(&agent.id, 40);
-    let mut ctx = String::new();
-    if !agent.instructions.trim().is_empty() {
-        ctx.push_str(&format!("System instructions for this agent:\n{}\n\n", agent.instructions.trim()));
-    }
-    let prior: Vec<&ChatMessage> = history.iter().filter(|m| m.id != msg_id && (m.role == "user" || m.role == "assistant")).collect();
-    let prior = &prior[prior.len().saturating_sub(12)..];
-    if !prior.is_empty() {
-        ctx.push_str("Conversation so far:\n");
-        for m in prior {
-            let who = if m.role == "user" { "USER" } else { "AGENT" };
-            ctx.push_str(&format!("{who}: {}\n", truncate_chars(&m.text, 1500)));
-        }
-        ctx.push('\n');
-    }
-    let full_prompt = format!("{ctx}New user message:\n{user_text}");
-    let mut oa_messages: Vec<Value> = Vec::new();
-    if !agent.instructions.trim().is_empty() {
-        oa_messages.push(json!({"role": "system", "content": agent.instructions.trim()}));
-    }
-    for m in prior {
-        let role = if m.role == "user" { "user" } else { "assistant" };
-        oa_messages.push(json!({"role": role, "content": truncate_chars(&m.text, 1500)}));
-    }
-    oa_messages.push(json!({"role": "user", "content": user_text}));
-    let tx = st.tx.clone();
-    let agent_id = agent.id.clone();
-    let mut delta_full = String::new();
-    let on_text = |t: &str, full: &mut String| {
-        full.push_str(t);
-        let _ = tx.send(ServerEvent { kind: "message.delta".into(), agent_id: Some(agent_id.clone()),
-            payload: json!({"id": msg_id, "delta": t}) });
-    };
-
-    // custom ACP agent?
-    let cfg = st.cfg.lock().await.clone();
-    if let Some(c) = cfg.custom_acp_agents.iter().find(|c| c.id == agent.harness) {
-        let bin = ob_core::harness::which(&c.command).ok_or_else(|| anyhow::anyhow!("custom acp binary missing"))?;
-        let args: Vec<&str> = c.args.iter().map(|s| s.as_str()).collect();
-        let mut d = String::new();
-        let out = ob_core::acp::acp_prompt(&bin, &args, std::path::Path::new(&agent.workspace), &full_prompt, model, |t| on_text(t, &mut d)).await?;
-        delta_full = out; return Ok(delta_full);
-    }
-    let def = def.ok_or_else(|| anyhow::anyhow!("unknown harness {}", agent.harness))?;
-    let (bin, _src) = st.registry.resolve(def);
-    let bin = bin.ok_or_else(|| anyhow::anyhow!("{} not installed (Download it in Providers)", def.name))?;
-
-    match def.kind {
-        ob_core::harness::HarnessKind::Acp => {
-            let mut d = String::new();
-            let args: Vec<&str> = def.acp_args.to_vec();
-            let out = ob_core::acp::acp_prompt(&bin, &args, std::path::Path::new(&agent.workspace), &full_prompt, model, |t| on_text(t, &mut d)).await?;
-            delta_full = out;
-        }
-        ob_core::harness::HarnessKind::CodexAppServer => {
-            // codex exec is the stable non-interactive CLI surface
-            let mut args: Vec<String> = vec!["exec".into()];
-            if let Some(m) = model { args.push("-m".into()); args.push(m.into()); }
-            args.push("--skip-git-repo-check".into());
-            args.push(full_prompt.clone());
-            let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-            let out = tokio::time::timeout(std::time::Duration::from_secs(900),
-                tokio::process::Command::new(&bin).args(&arg_refs).current_dir(&agent.workspace)
-                    .stdin(std::process::Stdio::null()).kill_on_drop(true).output()).await.context("codex exec timeout")??;
-            delta_full = String::from_utf8_lossy(&out.stdout).into_owned();
-            if delta_full.trim().is_empty() { delta_full = String::from_utf8_lossy(&out.stderr).into_owned(); }
-        }
-        ob_core::harness::HarnessKind::Cli => {
-            let args: Vec<String> = match def.id {
-                "opencode" => { let mut a = vec!["run".to_string()]; if let Some(m) = model { a.push("-m".into()); a.push(m.into()); } a.push(full_prompt.clone()); a }
-                "claude" => { let mut a = vec!["-p".to_string()]; if let Some(m) = model { a.push("--model".into()); a.push(m.into()); } a.push(full_prompt.clone()); a }
-                "grok" => { let mut a = vec!["-p".to_string()]; if let Some(m) = model { a.push("-m".into()); a.push(m.into()); } a.push(full_prompt.clone()); a }
-                "pi" => { let mut a = vec!["-p".to_string()]; a.push(full_prompt.clone()); a }
-                _ => vec![full_prompt.clone()],
-            };
-            let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-            let out = tokio::time::timeout(std::time::Duration::from_secs(900),
-                tokio::process::Command::new(&bin).args(&arg_refs).current_dir(&agent.workspace)
-                    .stdin(std::process::Stdio::null()).kill_on_drop(true).output()).await.context("cli timeout")??;
-            delta_full = String::from_utf8_lossy(&out.stdout).into_owned();
-            if delta_full.trim().is_empty() { delta_full = String::from_utf8_lossy(&out.stderr).into_owned(); }
-        }
-        ob_core::harness::HarnessKind::OpenAiCompat => {
-            let base = match def.id {
-                "ollama" => "http://127.0.0.1:11434/v1".to_string(),
-                "lmstudio" => "http://127.0.0.1:1234/v1".to_string(),
-                _ => std::env::var("OPENBOT_ALT_OPENAI_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".into()),
-            };
-            let mdl = model.unwrap_or("llama3.1");
-            let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(900)).build()?;
-            let resp: Value = client.post(format!("{base}/chat/completions"))
-                .json(&json!({"model": mdl, "messages": oa_messages, "stream": false}))
-                .send().await?.error_for_status()?.json().await?;
-            delta_full = resp.pointer("/choices/0/message/content").and_then(|c| c.as_str()).unwrap_or("").to_string();
-        }
-    }
-    Ok(delta_full)
-}
-
-/// Strip ANSI escape sequences + stray control chars from harness output
-/// (CLI harnesses colourize even when piped; chat must stay plain text).
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            // CSI ... final byte (0x40-0x7e), or OSC/character-set sequences
-            match chars.peek() {
-                Some('[') => { chars.next(); for n in chars.by_ref() { if ('\x40'..='\x7e').contains(&n) { break; } } }
-                Some(']') => { chars.next(); for n in chars.by_ref() { if n == '\x07' { break; } } }
-                Some(_) => { chars.next(); }
-                None => {}
-            }
-        } else if c.is_control() && c != '\n' && c != '\t' && c != '\r' {
-            continue;
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 async fn orchestration_loop(st: AppState) {
     // Per-agent serialization: one in-flight turn per agent (FIFO order within
     // an agent is guaranteed; different agents still run concurrently).
     let in_flight = Arc::new(std::sync::Mutex::new(std::collections::HashSet::<String>::new()));
     loop {
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        // Wake immediately when a message is enqueued; keep a safety poll too.
+        tokio::select! {
+            _ = st.notify.notified() => {},
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {},
+        }
         for agent in st.store.agents() {
             if st.workers_paused.lock().await.contains(&agent.id) { continue; }
             if in_flight.lock().unwrap().contains(&agent.id) { continue; }
@@ -872,16 +1112,32 @@ async fn orchestration_loop(st: AppState) {
             let stc = st.clone(); let ag = agent.clone(); let ut = user_msg.text.clone(); let mid = msg_id.clone();
             let in_flight_c = in_flight.clone();
             tokio::spawn(async move {
-                let result = run_prompt(&stc, &ag, &ut, &mid).await;
+                let cfg = stc.cfg.lock().await.clone();
+                let history = stc.store.messages(&ag.id, 80);
+                let mut prior_msgs: Vec<&ChatMessage> = history.iter()
+                    .filter(|m| m.id != mid && (m.role == "user" || m.role == "assistant")).collect();
+                if prior_msgs.len() > 12 { prior_msgs = prior_msgs[prior_msgs.len() - 12..].to_vec(); }
+                let prior: Vec<(String, String)> = prior_msgs.iter().map(|m| (m.role.clone(), m.text.clone())).collect();
+                let tx = stc.tx.clone(); let aid = ag.id.clone(); let midc = mid.clone();
+                let on_delta: ob_core::runner::DeltaSink = Arc::new(move |t: &str| {
+                    let _ = tx.send(ServerEvent { kind: "message.delta".into(), agent_id: Some(aid.clone()),
+                        payload: json!({"id": midc, "delta": t}) });
+                });
+                let req = ob_core::runner::RunRequest {
+                    agent: &ag, user_text: &ut, prior, cfg: &cfg,
+                    registry: stc.registry.as_ref(), secrets: stc.secrets.as_ref(),
+                };
+                let result = ob_core::runner::run_prompt(req, on_delta).await;
                 match result {
                     Ok(text) => {
                         let mut done = user_msg.clone(); done.status = "done".into();
                         let _ = stc.store.put_message(done);
-                        let text = strip_ansi(&text);
+                        let text = ob_core::auth::strip_ansi(&text).trim().to_string();
                         let am = ChatMessage { id: uuid::Uuid::new_v4().to_string(), agent_id: ag.id.clone(), role: "assistant".into(),
                             text: if text.is_empty() { "(no output from harness)".into() } else { text }, ts: now_ts(), status: "done".into() };
-                        let _ = stc.store.put_message(am);
-                        let _ = stc.tx.send(ServerEvent { kind: "message.done".into(), agent_id: Some(ag.id.clone()), payload: json!({"state": "responded"}) });
+                        let _ = stc.store.put_message(am.clone());
+                        let _ = stc.tx.send(ServerEvent { kind: "message.done".into(), agent_id: Some(ag.id.clone()),
+                            payload: json!({"state": "responded", "id": am.id, "text": am.text}) });
                     }
                     Err(e) => {
                         let mut failed = user_msg.clone(); failed.status = "failed".into();
@@ -951,6 +1207,7 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     let registry = Arc::new(HarnessRegistry::new(cfg.custom_acp_agents.clone()));
+    let secrets = Arc::new(SecretStore::open());
     let (tx, _) = broadcast::channel::<ServerEvent>(512);
     let st = AppState {
         cfg: Arc::new(TokioMutex::new(cfg.clone())),
@@ -959,6 +1216,11 @@ async fn main() -> anyhow::Result<()> {
         workers_paused: Arc::new(TokioMutex::new(std::collections::HashSet::new())),
         cf_child: Arc::new(TokioMutex::new(None)), cf_url: Arc::new(TokioMutex::new(None)),
         model_cache: Arc::new(TokioMutex::new(HashMap::new())),
+        secrets,
+        flows: Arc::new(TokioMutex::new(HashMap::new())),
+        flow_controls: Arc::new(TokioMutex::new(HashMap::new())),
+        harness_cache: Arc::new(TokioMutex::new(None)),
+        notify: Arc::new(tokio::sync::Notify::new()),
     };
 
     // first-run STT auto-download (config gate)
@@ -993,14 +1255,26 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/pair/start", post(pair_start))
         .route("/api/pair", post(pair))
         .route("/api/harnesses", get(harnesses))
+        .route("/api/catalog", get(catalog))
+        .route("/api/harnesses/{id}", get(harness_get))
         .route("/api/harnesses/{id}/models", get(harness_models))
         .route("/api/harnesses/{id}/check-update", post(harness_check))
         .route("/api/harnesses/{id}/download", post(harness_download))
+        .route("/api/harnesses/{id}/auth", get(harness_auth_get))
+        .route("/api/harnesses/{id}/auth/start", post(harness_auth_start))
+        .route("/api/harnesses/{id}/auth/respond", post(harness_auth_respond))
+        .route("/api/harnesses/{id}/auth/complete", post(harness_auth_respond))
+        .route("/api/harnesses/{id}/auth/cancel", post(harness_auth_cancel))
+        .route("/api/harnesses/{id}/auth/logout", post(harness_auth_logout))
+        .route("/api/harnesses/{id}/auth/api-key", post(harness_auth_api_key))
+        .route("/api/auth/flows", get(auth_flows_list))
         .route("/api/local-models", get(local_models))
         .route("/api/agents", get(list_agents).post(create_agent))
-        .route("/api/agents/{id}", axum::routing::put(update_agent).delete(delete_agent))
+        .route("/api/agents/{id}", get(get_agent).put(update_agent).patch(update_agent).delete(delete_agent))
+        .route("/api/agents/{id}/switch", post(update_agent))
         .route("/api/agents/{id}/messages", get(agent_messages).post(send_message))
         .route("/api/agents/{id}/files", get(agent_files))
+        .route("/api/agents/{id}/instructions-file", get(agent_instructions_get).put(agent_instructions_put))
         .route("/api/agents/{id}/messages/{mid}", axum::routing::delete(delete_message))
         .route("/api/agents/{id}/messages/{mid}/retry", post(retry_message))
         .route("/api/agents/{id}/stop", post(agent_stop))

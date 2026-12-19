@@ -3794,11 +3794,13 @@ name = "ob-core"
 version = "0.1.4"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "directories",
  "flate2",
  "fs2",
  "futures-util",
+ "regex",
  "reqwest",
  "semver",
  "serde",
@@ -3807,6 +3809,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

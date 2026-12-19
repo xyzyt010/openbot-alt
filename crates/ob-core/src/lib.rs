@@ -6,17 +6,22 @@
 //! See `docs/research-openbot-backend.md`.
 
 pub mod acp;
+pub mod auth;
 pub mod bloub;
 pub mod dotscope;
 pub mod config;
 pub mod harness;
+pub mod muse;
 pub mod protocol;
+pub mod runner;
+pub mod secrets;
 pub mod store;
 pub mod tunnel;
 
 pub use config::Config;
 pub use harness::{HarnessId, HarnessInfo, HarnessRegistry, ModelInfo};
 pub use protocol::*;
+pub use secrets::SecretStore;
 
 /// Platform key in the style of openbot's `native-runtime.lock.json`
 /// (`linux-x64`, `win32-x64`, `darwin-arm64`, …).

@@ -65,6 +65,8 @@ pub struct Config {
     pub default_harness: String,
     #[serde(default)]
     pub default_model: String,
+    #[serde(default = "default_reasoning_effort")]
+    pub default_reasoning_effort: String,
     // --- notification kinds (persisted; Failures/Task replies gate the notch) ---
     #[serde(default = "default_true")]
     pub notify_questions: bool,
@@ -194,6 +196,7 @@ fn default_send_shortcut() -> String { "enter".into() }
 fn default_sort_chats() -> String { "unread".into() }
 fn default_tts_speed() -> f32 { 1.0 }
 fn default_harness() -> String { "opencode".into() }
+fn default_reasoning_effort() -> String { "medium".into() }
 fn default_notch_width_pct() -> f64 { 75.0 }
 fn default_notch_height_pct() -> f64 { 95.0 }
 fn default_dock_position() -> String { "Above other apps".into() }
@@ -272,6 +275,7 @@ impl Default for Config {
             tts_speed: 1.0,
             default_harness: default_harness(),
             default_model: String::new(),
+            default_reasoning_effort: default_reasoning_effort(),
             notify_questions: true,
             notify_approvals: true,
             notify_signin: true,
