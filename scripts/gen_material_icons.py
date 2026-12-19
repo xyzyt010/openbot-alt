@@ -14,48 +14,62 @@ No PNGs: every icon is a native Slint vector Path (fill = icon tint).
 import argparse, os, re, sys
 
 ICONS = [
-    # name, component
-    ("add", "Add"), ("menu", "Menu"), ("help", "Help"), ("settings", "Settings"),
-    ("computer", "Computer"), ("smart_toy", "SmartToy"), ("mic", "Mic"),
-    ("close", "Close"), ("stop", "Stop"), ("arrow_upward", "ArrowUpward"),
-    ("arrow_back", "ArrowBack"), ("arrow_forward", "ArrowForward"),
-    ("arrow_downward", "ArrowDownward"), ("check", "Check"), ("download", "Download"),
-    ("refresh", "Refresh"), ("play_arrow", "PlayArrow"), ("volume_up", "VolumeUp"),
-    ("palette", "Palette"), ("info", "Info"), ("dns", "Dns"), ("lan", "Lan"),
-    ("cloud", "Cloud"), ("lock", "Lock"), ("mobile", "Mobile"), ("vpn_key", "VpnKey"),
-    ("tune", "Tune"), ("text_to_speech", "TextToSpeech"), ("more_vert", "MoreVert"),
-    ("delete", "Delete"), ("edit", "Edit"), ("search", "Search"),
-    ("chevron_right", "ChevronRight"), ("check_circle", "CheckCircle"),
-    ("error", "Error"), ("warning", "Warning"), ("devices", "Devices"), ("hub", "Hub"),
-    ("psychology", "Psychology"), ("list", "List"), ("sync", "Sync"),
-    ("qr_code_2", "QrCode2"), ("link", "Link"), ("router", "Router"), ("pause", "Pause"),
-    ("graphic_eq", "GraphicEq"), ("hearing", "Hearing"), ("attach_file", "AttachFile"),
-    ("send", "Send"), ("shield", "Shield"), ("person", "Person"), ("groups", "Groups"),
-    ("history", "History"), ("forum", "Forum"), ("content_copy", "ContentCopy"),
-    ("public", "Public"), ("desktop_windows", "DesktopWindows"), ("cloud_done", "CloudDone"),
-    ("vpn_lock", "VpnLock"), ("qr_code_scanner", "QrCodeScanner"), ("cloud_off", "CloudOff"),
-    ("wifi", "Wifi"), ("language", "Language"), ("bolt", "Bolt"),
-    ("record_voice_over", "RecordVoiceOver"), ("terminal", "Terminal"), ("code", "Code"),
-    ("cable", "Cable"), ("power", "Power"), ("restart_alt", "RestartAlt"),
-    ("update", "Update"), ("verified", "Verified"), ("extension", "Extension"),
-    ("widgets", "Widgets"), ("grid_view", "GridView"), ("view_sidebar", "ViewSidebar"),
-    ("dock_to_right", "DockToRight"), ("web_asset", "WebAsset"), ("monitor", "Monitor"),
-    ("memory", "Memory"), ("save", "Save"), ("folder_open", "FolderOpen"),
-    ("description", "Description"), ("task_alt", "TaskAlt"), ("pending", "Pending"),
-    ("schedule", "Schedule"), ("download_done", "DownloadDone"), ("download_2", "Download2"),
-    ("model_training", "ModelTraining"), ("dark_mode", "DarkMode"), ("light_mode", "LightMode"),
-    ("star", "Star"), ("notifications", "Notifications"), ("logout", "Logout"),
-    ("login", "Login"), ("waving_hand", "WavingHand"), ("podcasts", "Podcasts"),
-    ("celebration", "Celebration"),
-    ("bar_chart", "BarChart"), ("monitoring", "Monitoring"), ("keep", "Keep"),
-    ("keyboard_arrow_down", "KeyboardArrowDown"), ("filter_list", "FilterList"), ("storefront", "Storefront"),
-    ("folder", "Folder"), ("flare", "Flare"), ("more_horiz", "MoreHoriz"),
-    ("open_in_new", "OpenInNew"),
-    ("dock_to_left", "DockToLeft"), ("keyboard", "Keyboard"), ("auto_awesome_mosaic", "AutoAwesomeMosaic"),
-    ("sentiment_satisfied", "SentimentSatisfied"), ("science", "Science"), ("swap_horiz", "SwapHoriz"),
-    ("layers", "Layers"), ("storage", "Storage"), ("key", "Key"),
-    ("lock_clock", "LockClock"), ("edit_note", "EditNote"), ("folder_copy", "FolderCopy"),
-    ("campaign", "Campaign"), ("star_rate", "StarRate"), ("monitor_heart", "MonitorHeart"),
+    # Navigation / chrome
+    ("menu", "Menu"), ("close", "Close"), ("add", "Add"), ("remove", "Remove"),
+    ("search", "Search"), ("settings", "Settings"), ("help", "Help"), ("info", "Info"),
+    ("more_horiz", "MoreHoriz"), ("more_vert", "MoreVert"), ("filter_list", "FilterList"),
+    ("tune", "Tune"), ("keyboard_arrow_down", "KeyboardArrowDown"), ("keyboard_arrow_up", "KeyboardArrowUp"),
+    ("chevron_right", "ChevronRight"), ("chevron_left", "ChevronLeft"), ("arrow_back", "ArrowBack"),
+    ("arrow_forward", "ArrowForward"), ("arrow_upward", "ArrowUpward"), ("arrow_downward", "ArrowDownward"),
+    ("open_in_new", "OpenInNew"), ("fullscreen", "Fullscreen"), ("open_in_full", "OpenInFull"),
+    ("dock_to_left", "DockToLeft"), ("dock_to_right", "DockToRight"), ("view_sidebar", "ViewSidebar"),
+    ("keep", "Keep"), ("drag_indicator", "DragIndicator"), ("mouse", "Mouse"), ("touch_app", "TouchApp"),
+    # Pages / rail
+    ("chat_bubble", "ChatBubble"), ("forum", "Forum"), ("comment", "Comment"),
+    ("space_dashboard", "SpaceDashboard"), ("dashboard", "Dashboard"), ("hub", "Hub"),
+    ("account_tree", "AccountTree"), ("task_alt", "TaskAlt"), ("folder", "Folder"),
+    ("folder_open", "FolderOpen"), ("folder_copy", "FolderCopy"), ("monitoring", "Monitoring"),
+    ("bar_chart", "BarChart"), ("storefront", "Storefront"), ("extension", "Extension"),
+    ("widgets", "Widgets"), ("grid_view", "GridView"), ("list", "List"), ("sort", "Sort"),
+    ("smart_toy", "SmartToy"), ("robot", "Robot"), ("person", "Person"), ("groups", "Groups"),
+    # Chat / composer
+    ("send", "Send"), ("attach_file", "AttachFile"), ("mic", "Mic"), ("mic_off", "MicOff"),
+    ("graphic_eq", "GraphicEq"), ("hearing", "Hearing"), ("volume_up", "VolumeUp"),
+    ("volume_off", "VolumeOff"), ("record_voice_over", "RecordVoiceOver"), ("text_to_speech", "TextToSpeech"),
+    ("play_arrow", "PlayArrow"), ("stop", "Stop"), ("stop_circle", "StopCircle"), ("pause", "Pause"),
+    ("content_copy", "ContentCopy"), ("delete", "Delete"), ("edit", "Edit"), ("edit_note", "EditNote"),
+    ("star", "Star"), ("favorite", "Favorite"), ("bolt", "Bolt"), ("flare", "Flare"),
+    ("psychology", "Psychology"), ("auto_awesome_mosaic", "AutoAwesomeMosaic"), ("auto_awesome_motion", "AutoAwesomeMotion"),
+    # Status
+    ("check", "Check"), ("check_circle", "CheckCircle"), ("radio_button_unchecked", "RadioButtonUnchecked"),
+    ("error", "Error"), ("warning", "Warning"), ("verified", "Verified"), ("verified_user", "VerifiedUser"),
+    ("pending", "Pending"), ("schedule", "Schedule"), ("history", "History"), ("timer", "Timer"),
+    ("sync", "Sync"), ("refresh", "Refresh"), ("autorenew", "Autorenew"), ("cached", "Cached"),
+    ("progress_activity", "ProgressActivity"), ("published_with_changes", "PublishedWithChanges"),
+    ("download", "Download"), ("download_done", "DownloadDone"), ("download_2", "Download2"),
+    ("update", "Update"), ("restart_alt", "RestartAlt"), ("power", "Power"),
+    # Auth / providers
+    ("login", "Login"), ("logout", "Logout"), ("key", "Key"), ("link", "Link"),
+    ("lock", "Lock"), ("shield", "Shield"), ("security", "Security"), ("encrypted", "Encrypted"),
+    ("password", "Password"), ("fingerprint", "Fingerprint"), ("verified_user", "VerifiedUser2"),
+    ("api", "Api"), ("terminal", "Terminal"), ("code", "Code"), ("science", "Science"), ("language", "Language"),
+    # Network / pairing
+    ("qr_code", "QrCode"), ("qr_code_2", "QrCode2"), ("qr_code_scanner", "QrCodeScanner"),
+    ("devices", "Devices"), ("mobile", "Mobile"), ("tablet", "Tablet"), ("computer", "Computer"),
+    ("desktop_windows", "DesktopWindows"), ("cloud", "Cloud"), ("cloud_done", "CloudDone"), ("cloud_off", "CloudOff"),
+    ("vpn_lock", "VpnLock"), ("vpn_key", "VpnKey"), ("lan", "Lan"), ("dns", "Dns"), ("router", "Router"),
+    ("public", "Public"), ("wifi", "Wifi"), ("cable", "Cable"), ("podcasts", "Podcasts"), ("campaign", "Campaign"),
+    # Settings
+    ("palette", "Palette"), ("dark_mode", "DarkMode"), ("light_mode", "LightMode"),
+    ("notifications", "Notifications"), ("keyboard", "Keyboard"), ("memory", "Memory"),
+    ("storage", "Storage"), ("save", "Save"), ("description", "Description"), ("article", "Article"),
+    ("lightbulb", "Lightbulb"), ("rocket_launch", "RocketLaunch"), ("waving_hand", "WavingHand"),
+    ("mood", "Mood"), ("sentiment_satisfied", "SentimentSatisfied"), ("face", "Face"),
+    ("workspace_premium", "WorkspacePremium"), ("layers", "Layers"), ("diamond", "Diamond"),
+    ("swap_horiz", "SwapHoriz"), ("flag", "Flag"), ("label", "Label"), ("sell", "Sell"),
+    ("category", "Category"), ("cleaning_services", "CleaningServices"), ("lock_clock", "LockClock"),
+    ("my_location", "MyLocation"), ("chart", "Chart"), ("quick_reference", "QuickReference"),
+    ("model_training", "ModelTraining"), ("widgets_outlined", "WidgetsOutlined"), ("celebration", "Celebration"),
 ]
 
 TOKEN = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|-?\d*\.?\d+(?:e[-+]?\d+)?")
@@ -170,15 +184,14 @@ def main():
         "",
     ]
     missing = []
+    seen = {}
+    icons = []
     for name, comp in ICONS:
-        path = os.path.join(a.src, name + ".svg")
-        if not os.path.exists(path):
-            missing.append(name); continue
-        svg = open(path).read()
-        m = re.search(r'<path d="([^"]+)"', svg)
-        if not m:
-            missing.append(name + "(no path)"); continue
-        cmds = normalize(m.group(1))
+        if comp in seen:
+            comp = comp + "Alt"
+        seen[comp] = True
+        icons.append((name, comp))
+    def emit_comp(comp, cmds):
         lines.append(f"export component Icon{comp} inherits Rectangle {{")
         lines.append("    in property <color> tint: #eeeeF2;")
         lines.append("    width: 20px; height: 20px;")
@@ -190,15 +203,40 @@ def main():
         lines.append("    }")
         lines.append("}")
         lines.append("")
-    # name dispatcher: <Icon { name: "mic"; size: 20px; tint: #eee; }>
+    available = []
+    for name, comp in icons:
+        path = os.path.join(a.src, name + ".svg")
+        if not os.path.exists(path):
+            missing.append(name); continue
+        svg = open(path).read()
+        m = re.search(r'<path d="([^"]+)"', svg)
+        if not m:
+            missing.append(name + "(no path)"); continue
+        cmds = normalize(m.group(1))
+        emit_comp(comp, cmds)
+        fill_path = os.path.join(a.src, name + "-fill.svg")
+        has_fill = os.path.exists(fill_path)
+        if has_fill:
+            fm = re.search(r'<path d="([^"]+)"', open(fill_path).read())
+            if fm:
+                emit_comp(comp + "Fill", normalize(fm.group(1)))
+            else:
+                has_fill = False
+        available.append((name, comp, has_fill))
+    # name dispatcher: <Icon { name: "mic"; size: 20px; tint: #eee; filled: true; }>
     lines.append("// Dispatcher — pick by Material Symbols name.")
     lines.append("export component Icon inherits Rectangle {")
     lines.append('    in property <string> name: "add";')
     lines.append("    in property <color> tint: #eeeeF2;")
     lines.append("    in property <length> size: 20px;")
+    lines.append("    in property <bool> filled: false;")
     lines.append("    width: root.size; height: root.size;")
-    for name, comp in ICONS:
-        lines.append(f'    if root.name == "{name}": Icon{comp} {{ width: root.size; height: root.size; tint: root.tint; }}')
+    for name, comp, has_fill in available:
+        if has_fill:
+            lines.append(f'    if root.name == "{name}" && !root.filled: Icon{comp} {{ width: root.size; height: root.size; tint: root.tint; }}')
+            lines.append(f'    if root.name == "{name}" && root.filled: Icon{comp}Fill {{ width: root.size; height: root.size; tint: root.tint; }}')
+        else:
+            lines.append(f'    if root.name == "{name}": Icon{comp} {{ width: root.size; height: root.size; tint: root.tint; }}')
     lines.append("}")
     lines.append("")
     with open(a.out, "w") as f:

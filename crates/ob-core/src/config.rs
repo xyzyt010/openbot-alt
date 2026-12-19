@@ -11,6 +11,13 @@ pub struct Config {
     #[serde(default)]
     pub cloudflare_autostart: bool, // start the named tunnel with the daemon (needs credentials provisioned)
     pub prefer_tailscale: bool,
+    /// OpenTunnel (blind TLS tunnel) is the default pairing transport.
+    #[serde(default = "default_true")]
+    pub prefer_opentunnel: bool,
+    #[serde(default = "default_opentunnel_profile")]
+    pub opentunnel_profile: String,
+    #[serde(default)]
+    pub opentunnel_autostart: bool,
     pub auto_download_harnesses: bool,
     pub auto_download_stt_on_first_run: bool,
     pub stt_always_on_clean_mode: bool,
@@ -192,6 +199,7 @@ pub struct Config {
 }
 
 fn default_true() -> bool { true }
+fn default_opentunnel_profile() -> String { "openbot-alt".into() }
 fn default_send_shortcut() -> String { "enter".into() }
 fn default_sort_chats() -> String { "unread".into() }
 fn default_tts_speed() -> f32 { 1.0 }
@@ -246,6 +254,9 @@ impl Default for Config {
             cloudflare_tunnel_name: "openbot-alt".into(),
             cloudflare_autostart: false,
             prefer_tailscale: false,
+            prefer_opentunnel: true,
+            opentunnel_profile: default_opentunnel_profile(),
+            opentunnel_autostart: false,
             auto_download_harnesses: false,
             auto_download_stt_on_first_run: true,
             stt_always_on_clean_mode: true,

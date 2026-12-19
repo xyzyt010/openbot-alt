@@ -145,8 +145,8 @@ fun PairScreen(
         BloubBot(Modifier.size(110.dp), shape = "cercle", expressionId = "attentif", colorHex = "#3b93f0", mood = BotMood.IDLE)
         Text("OpenBot Alt", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text(
-            "Pair with your computer. Use the server URL from the desktop (Cloudflare or Tailscale) " +
-                "and the 6-digit code, or scan the QR payload.",
+            "Pair with your computer. Use the server URL from the desktop (OpenTunnel, Cloudflare or Tailscale) " +
+                "and the 6-digit code, or scan the QR payload. OpenTunnel URLs are end-to-end encrypted to your computer.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

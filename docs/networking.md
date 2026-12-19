@@ -1,9 +1,51 @@
 # Networking / reachability model
 
-The daemon (`openbotd`, port 4319 on loopback) is reachable three ways.
-Local use always works with no networking at all.
+The daemon (`openbotd`, port 4319 on loopback) is reachable four ways.
+Local use always works with no networking at all. OpenTunnel is the default
+pairing transport; Cloudflare and Tailscale remain available as fallbacks.
 
-## 1. Cloudflare Tunnel — PRIMARY (public, secure)
+## 1. OpenTunnel — PRIMARY pairing transport (blind TLS)
+
+[OpenTunnel](https://github.com/anomalyco/opentunnel) gives each computer a
+public `https://<route>.<id>.opentunnel.xyz` URL through a **blind TLS relay**:
+the hosted relay forwards the TLS ClientHello and encrypted bytes, while the
+`opentunnel` CLI running next to `openbotd` terminates TLS with a certificate
+whose private key never leaves this machine. The relay never sees HTTP
+plaintext or the private key. Route names are random 16-character labels by
+default, so URLs cannot be guessed; the daemon still requires the Bearer
+pairing token on every API call and one-time pairing codes for enrollment.
+
+How it works in code (`crates/ob-core/src/tunnel.rs`, `crates/ob-server/src/main.rs`):
+
+- Config fields: `prefer_opentunnel` (default `true`), `opentunnel_profile`
+  (default `"openbot-alt"`), `opentunnel_autostart` (default `false`).
+- The daemon drives the official CLI using the shared on-disk profile layout
+  (`$XDG_CONFIG_HOME/opentunnel/<profile>.toml`,
+  `$XDG_DATA_HOME/opentunnel/<profile>/{tunnel.json,token,private-key.pem,certificate.pem,chain.pem}`).
+- `POST /api/tunnels/opentunnel/install` downloads the platform release into
+  `<data_dir>/runtimes/opentunnel/bin/opentunnel` and verifies `SHA256SUMS`.
+- `POST /api/tunnels/opentunnel/start` runs `opentunnel route add 127.0.0.1:4319`
+  (provisioning identity + ACME certificate on first use). If no systemd/launchd
+  user service attaches, the daemon hosts `opentunnel serve` as a managed child
+  and waits until the bridge reports `connected`.
+- `POST /api/tunnels/opentunnel/stop` kills the managed child and runs
+  `opentunnel down`.
+- `GET /api/tunnels` reports `opentunnel_installed`, `opentunnel_running`,
+  `opentunnel_service`, `opentunnel_url`, `opentunnel_hostname`,
+  `opentunnel_route`, `opentunnel_profile`, `opentunnel_error`,
+  `prefer_opentunnel`.
+- `POST /api/pair/start` picks the live pairing URL in this order:
+  Tailscale when `prefer_tailscale` is set, otherwise OpenTunnel when it is
+  connected and `prefer_opentunnel` is true, then Cloudflare, then OpenTunnel
+  (if running), then Tailscale, then local loopback. The response includes
+  `via: "opentunnel" | "cloudflare" | "tailscale" | "local"`.
+
+Desktop flow: Pair a device (sidebar, header QR button, rail QR button, or
+Settings → Network & pairing) → Connect/Install OpenTunnel if needed → a fresh
+6-digit code and QR payload are minted automatically once the tunnel attaches.
+The phone scans `openbot-alt://pair?url=…&code=…` or enters URL + code.
+
+## 2. Cloudflare Tunnel — fallback public route
 
 The whole app runs at **https://bot.yellod.dpdns.org** through a Cloudflare
 named tunnel (`openbot-alt`). Every user/server install gets its own
@@ -73,7 +115,7 @@ Fallback: **Quick tunnel** (Settings → Network → "Quick tunnel") runs
 you want to keep. The daemon parses the URL from cloudflared's stderr and
 `GET /api/tunnels` reports `cloudflare_running` / `cloudflare_public_url`.
 
-## 2. Tailscale — PRIVATE (per-user tailnet)
+## 3. Tailscale — PRIVATE (per-user tailnet)
 
 Tailscale is the private route: **each user logs into their own tailnet**
 and connects this computer to it. Only devices signed into that same
@@ -101,7 +143,7 @@ Detection is read-only (`crates/ob-core/src/tunnel.rs::tailscale_status`);
 the app never joins a tailnet itself — joining is always the user's own
 account action in the browser.
 
-## 3. Pairing (how a device earns its token)
+## 4. Pairing (how a device earns its token)
 
 1. Desktop: Settings → Network → Pair a device → **New code** (or the chat
    header "Pair device" button) → daemon mints a 6-digit code, 5-min expiry
@@ -119,8 +161,13 @@ same token-authenticated API; they differ only in who can reach the socket.
 - `GET  /api/tunnels` → `{cloudflare_installed, cloudflare_public_url,
   cloudflare_running, cloudflare_domain, user_id, tailscale_installed,
   tailscale_connected, tailscale_magicdns, tailscale_ip, tailscale_url,
-  cloudflared_path}`
+  cloudflared_path, opentunnel_installed, opentunnel_running,
+  opentunnel_service, opentunnel_url, opentunnel_hostname, opentunnel_route,
+  opentunnel_profile, opentunnel_error, prefer_opentunnel}`
+- `POST /api/tunnels/opentunnel/start` · `POST /api/tunnels/opentunnel/stop`
+- `POST /api/tunnels/opentunnel/install`
 - `POST /api/tunnels/cloudflare/start` `{mode: "quick"|"named", tunnel_id?}`
 - `POST /api/tunnels/cloudflare/stop`
 - `GET/POST /api/settings` includes `user_id`, `tunnel_domain`,
-  `prefer_tailscale`, `cloudflare_public_url`.
+  `prefer_tailscale`, `prefer_opentunnel`, `opentunnel_profile`,
+  `opentunnel_autostart`, `cloudflare_autostart`, `cloudflare_public_url`.

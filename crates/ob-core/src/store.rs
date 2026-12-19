@@ -163,10 +163,13 @@ impl Store {
 }
 
 pub fn sha256_hex(s: &str) -> String {
+    sha256_hex_bytes(s.as_bytes())
+}
+pub fn sha256_hex_bytes(bytes: &[u8]) -> String {
     // Small self-contained SHA-256 (no extra dep) for pairing-token storage.
     use sha2_impl::Sha256;
     let mut h = Sha256::new();
-    h.update(s.as_bytes());
+    h.update(bytes);
     hex(&h.finish())
 }
 fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }

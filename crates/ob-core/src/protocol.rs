@@ -234,6 +234,9 @@ pub struct PairStartResponse {
     pub expires_at: i64,
     /// payload for QR: `openbot-alt://pair?url=…&code=…`
     pub qr_payload: String,
+    /// Transport used for the pairing URL: opentunnel | cloudflare | tailscale | local
+    #[serde(default)]
+    pub via: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

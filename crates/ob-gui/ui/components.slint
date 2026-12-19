@@ -1,0 +1,389 @@
+// Shared native Slint controls for the OpenBot Alt UI.
+// Everything here is theme-bound (Theme.*), uses the generated Material
+// Symbols vectors at their native 24px optical size, and keeps hit targets
+// ≥ 32–40px even when the glyph is 16–18px.
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+
+// ---------------------------------------------------------------------------
+// Bloub bot (geometry supplied by ob-core::bloub through Rust).
+// ---------------------------------------------------------------------------
+export component BloubBot {
+    in property <string> body-path;
+    in property <string> halo-path;
+    in property <string> shade-path;
+    in property <string> hi-path;
+    in property <string> fibers-light-path;
+    in property <string> fibers-dark-path;
+    in property <string> eye-halo-path;
+    in property <string> spec-path;
+    in property <string> eye1-path;
+    in property <string> eye2-path;
+    in property <string> dot-path;
+    in property <string> notif-path;
+    in property <color> body-color;
+    in property <color> light-color;
+    in property <color> dark-color;
+    in property <color> eye-color;
+    in property <float> eye-alpha: 1.0;
+    in property <bool> show-rings: false;
+    in property <float> halo-alpha: 0.16;
+    in property <float> fibers-alpha: 0.10;
+    in property <length> box: 120px;
+    callback clicked();
+
+    Rectangle {
+        width: root.box; height: root.box;
+        background: transparent;
+        TouchArea { clicked => { root.clicked(); } }
+        if root.show-rings: Path {
+            width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120;
+            commands: "M 8 60 A 52 52 0 1 1 112 60 A 52 52 0 1 1 8 60";
+            stroke: root.light-color.with-alpha(0.45);
+            stroke-width: 2px;
+        }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.body-path; fill: root.dark-color.with-alpha(0.32); x: 2px; y: 5px; }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.halo-path; fill: root.light-color.with-alpha(root.halo-alpha); }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.body-path; fill: root.body-color; }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.shade-path; fill: root.dark-color.with-alpha(0.26); }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.hi-path; fill: root.light-color.with-alpha(0.18); }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.fibers-dark-path; stroke: black.with-alpha(root.fibers-alpha * 0.7); stroke-width: 1px; }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.fibers-light-path; stroke: white.with-alpha(root.fibers-alpha); stroke-width: 1px; }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.spec-path; fill: white.with-alpha(0.22); }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.eye-halo-path; fill: root.eye-color.with-alpha(0.32); opacity: root.eye-alpha; }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.eye1-path; fill: root.eye-color; opacity: root.eye-alpha; }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.eye2-path; fill: root.eye-color; opacity: root.eye-alpha; }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.dot-path; fill: root.eye-color; }
+        Path { width: 100%; height: 100%; viewbox-width: 120; viewbox-height: 120; commands: root.notif-path; fill: #2496e8; }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Icon button — square hit target, 1px border on hover, optional active state.
+// ---------------------------------------------------------------------------
+export component IconButton inherits Rectangle {
+    in property <length> box: 32px;
+    in property <color> box-bg: transparent;
+    in property <color> box-hover: Theme.bg-hover;
+    in property <bool> box-active: false;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    callback clicked();
+    width: root.box; height: root.box;
+    border-radius: root.box >= 36px ? 10px : 8px;
+    opacity: root.enabled ? 1.0 : 0.4;
+    background: root.box-active ? Theme.bg-active : (root.enabled && touch.has-hover ? (root.danger ? Theme.danger-soft : root.box-hover) : root.box-bg);
+    border-color: root.enabled && touch.has-hover && !root.box-active ? Theme.border-subtle : transparent;
+    border-width: 1px;
+    HorizontalLayout { alignment: center; cross-axis-alignment: center; @children }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { if (root.enabled) { root.clicked(); } } }
+}
+
+// ---------------------------------------------------------------------------
+// Text button. primary = accent fill, ghost = transparent, default = subtle
+// surface with border, danger = red tint.
+// ---------------------------------------------------------------------------
+export component AppButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-name: "";
+    in property <length> icon-size: 17px;
+    in property <bool> primary: false;
+    in property <bool> ghost: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <bool> selected: false;
+    in property <length> btn-height: 34px;
+    in property <string> align: "center"; // center | start
+    callback clicked();
+    height: root.btn-height;
+    horizontal-stretch: 0; vertical-stretch: 0;
+    border-radius: 9px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    property <bool> hovered: touch.has-hover && root.enabled;
+    background: root.primary ? (root.hovered ? Theme.accent-hover : Theme.accent)
+        : root.danger ? (root.hovered ? Theme.danger.with-alpha(0.24) : Theme.danger-soft)
+        : root.selected ? Theme.bg-active
+        : root.ghost ? (root.hovered ? Theme.bg-hover : transparent)
+        : (root.hovered ? Theme.bg-active : Theme.bg-input);
+    border-color: root.primary || root.ghost ? transparent
+        : root.danger ? Theme.danger.with-alpha(0.28)
+        : root.selected ? Theme.border-input
+        : Theme.border-subtle;
+    border-width: root.ghost ? 0px : 1px;
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 7px;
+        alignment: root.align == "start" ? start : center;
+        cross-axis-alignment: center;
+        if root.icon-name != "": Icon {
+            name: root.icon-name; size: root.icon-size;
+            tint: root.primary ? Theme.text-on-accent : root.danger ? Theme.danger : (root.hovered ? Theme.text-primary : Theme.text-secondary);
+            vertical-stretch: 0;
+        }
+        Text {
+            text: root.label;
+            color: root.primary ? Theme.text-on-accent : root.danger ? Theme.danger : Theme.text-primary;
+            font-size: 13px; font-weight: 600; vertical-alignment: center;
+            horizontal-stretch: root.align == "start" ? 1 : 0;
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { if (root.enabled) { root.clicked(); } } }
+}
+
+// ---------------------------------------------------------------------------
+// Status pill / tag.
+// ---------------------------------------------------------------------------
+export component Pill inherits Rectangle {
+    in property <string> label;
+    in property <color> tone: Theme.text-muted;
+    in property <bool> show-dot: false;
+    in property <bool> filled: false;
+    in property <bool> outlined: false;
+    in property <string> icon-name: "";
+    height: 22px;
+    horizontal-stretch: 0; vertical-stretch: 0;
+    width: pill-text.preferred-width + 17px + (root.show-dot ? 11px : 0px) + (root.icon-name != "" ? 18px : 0px);
+    border-radius: 11px;
+    background: root.filled ? root.tone.with-alpha(0.14) : Theme.bg-hover;
+    border-color: root.outlined ? Theme.border-input : transparent;
+    border-width: 1px;
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 9px; spacing: 5px; cross-axis-alignment: center;
+        if root.show-dot: Rectangle { width: 6px; height: 6px; border-radius: 3px; background: root.tone; vertical-stretch: 0; }
+        if root.icon-name != "": Icon { name: root.icon-name; size: 13px; tint: root.tone; vertical-stretch: 0; }
+        pill-text := Text { text: root.label; color: root.tone; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+    }
+}
+
+// Tiny tag (free, vision, default, etc.).
+export component Tag inherits Rectangle {
+    in property <string> label;
+    in property <color> tone: Theme.text-muted;
+    height: 18px; horizontal-stretch: 0; vertical-stretch: 0;
+    width: tag-text.preferred-width + 13px;
+    border-radius: 6px;
+    background: root.tone.with-alpha(0.13);
+    HorizontalLayout {
+        padding-left: 6px; padding-right: 6px; cross-axis-alignment: center;
+        tag-text := Text { text: root.label; color: root.tone; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Toggle switch — 38x22 track, 18px knob, 160ms slide.
+// ---------------------------------------------------------------------------
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> on: false;
+    in property <bool> soft-disabled: false;
+    callback toggled(bool);
+    width: 38px; height: 22px; horizontal-stretch: 0; vertical-stretch: 0;
+    border-radius: 11px;
+    background: root.soft-disabled ? (root.on ? Theme.accent.with-alpha(0.4) : Theme.track) : (root.on ? Theme.accent : Theme.track);
+    border-color: root.on ? transparent : Theme.border-subtle;
+    border-width: 1px;
+    animate background { duration: 160ms; }
+    Rectangle {
+        width: 18px; height: 18px; border-radius: 9px;
+        background: root.soft-disabled ? #b9b9c2 : #ffffff;
+        x: root.on ? parent.width - 20px : 2px; y: 1px;
+        animate x { duration: 160ms; }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.on); } }
+}
+
+// ---------------------------------------------------------------------------
+// Segmented control.
+// ---------------------------------------------------------------------------
+export component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in property <int> active: 0;
+    in property <bool> enabled: true;
+    callback picked(int);
+    height: 34px;
+    border-radius: 9px;
+    background: Theme.bg-input;
+    border-color: Theme.border-subtle; border-width: 1px;
+    opacity: root.enabled ? 1.0 : 0.5;
+    HorizontalLayout {
+        padding: 3px; spacing: 2px;
+        for opt[i] in root.options: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 6px;
+            background: i == root.active ? Theme.bg-elevated : transparent;
+            border-color: i == root.active ? Theme.border-input : transparent;
+            border-width: 1px;
+            Text {
+                text: opt;
+                color: i == root.active ? Theme.text-primary : Theme.text-muted;
+                font-size: 12px; font-weight: i == root.active ? 700 : 500;
+                horizontal-alignment: center; vertical-alignment: center;
+                overflow: elide;
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { if (root.enabled) { root.picked(i); } } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dropdown select (compact list; opens a native popup below the field).
+// ---------------------------------------------------------------------------
+export component SelectField inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current-index: 0;
+    in property <bool> enabled: true;
+    callback picked(int);
+    height: 34px;
+    min-width: 150px;
+    border-radius: 8px;
+    background: Theme.bg-input;
+    border-color: root.pop-open ? Theme.accent-border : Theme.border-input;
+    border-width: 1px;
+    opacity: root.enabled ? 1.0 : 0.5;
+    property <bool> pop-open: false;
+    HorizontalLayout {
+        padding-left: 11px; padding-right: 8px; spacing: 6px; cross-axis-alignment: center;
+        Text {
+            text: root.options.length > 0 && root.current-index >= 0 && root.current-index < root.options.length ? root.options[root.current-index] : "";
+            color: Theme.text-primary; font-size: 13px; vertical-alignment: center;
+            horizontal-stretch: 1; overflow: elide;
+        }
+        Icon { name: "keyboard_arrow_down"; size: 16px; tint: Theme.text-faint; vertical-stretch: 0; }
+    }
+    pop := PopupWindow {
+        x: 0px; y: root.height + 5px; width: max(root.width, 180px);
+        height: 34px * root.options.length + 10px;
+        Rectangle {
+            width: 100%; height: 100%; border-radius: 10px; background: Theme.bg-popover;
+            border-color: Theme.border-strong; border-width: 1px; clip: true;
+            VerticalLayout {
+                padding: 4px; spacing: 1px;
+                for opt[i] in root.options: Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: i == root.current-index ? Theme.bg-active : (opt-touch.has-hover ? Theme.bg-hover : transparent);
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 8px; spacing: 6px; cross-axis-alignment: center;
+                        Text { text: opt; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        if i == root.current-index: Icon { name: "check"; size: 15px; tint: Theme.accent; vertical-stretch: 0; }
+                    }
+                    opt-touch := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); pop.close(); } }
+                }
+            }
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { if (root.enabled) { pop.show(); } } }
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard keycap.
+// ---------------------------------------------------------------------------
+export component Keycap inherits Rectangle {
+    in property <string> cap;
+    height: 24px; border-radius: 6px;
+    background: Theme.bg-elevated;
+    border-color: Theme.border-input; border-width: 1px;
+    horizontal-stretch: 0; vertical-stretch: 0;
+    width: cap-text.width + 16px;
+    cap-text := Text { x: 8px; y: 4px; text: root.cap; color: Theme.text-secondary; font-size: 11px; font-weight: 600; }
+}
+
+// ---------------------------------------------------------------------------
+// Settings slider (0..100 percent).
+// ---------------------------------------------------------------------------
+export component SliderRow inherits Rectangle {
+    in property <float> value: 100;
+    in property <bool> enabled: true;
+    callback changed(float);
+    height: 20px;
+    Rectangle {
+        y: 8px; height: 4px; width: 100%; border-radius: 2px;
+        background: root.enabled ? Theme.track : Theme.track.with-alpha(0.5);
+        Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width * clamp(root.value, 0.0, 100.0) / 100.0; height: 100%;
+            border-radius: 2px; background: root.enabled ? Theme.accent : Theme.text-faint;
+        }
+    }
+    Rectangle {
+        width: 18px; height: 18px; border-radius: 9px;
+        background: #ffffff;
+        border-color: Theme.border-strong; border-width: 1px;
+        x: clamp(root.value, 0.0, 100.0) / 100.0 * (root.width - 18px); y: 1px;
+    }
+    TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        enabled: root.enabled;
+        clicked => { root.changed(clamp(self.mouse-x / self.width, 0.0, 1.0) * 100.0); }
+        changed mouse-x => { if (self.pressed) { root.changed(clamp(self.mouse-x / self.width, 0.0, 1.0) * 100.0); } }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Settings layout helpers.
+// ---------------------------------------------------------------------------
+export component SettingsCard inherits Rectangle {
+    border-radius: 14px;
+    background: Theme.bg-card;
+    border-color: Theme.border-subtle; border-width: 1px;
+    clip: true;
+    @children
+}
+
+export component SettingsRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> desc: "";
+    in property <bool> dimmed: false;
+    padding-top: 12px; padding-bottom: 12px;
+    spacing: 20px;
+    VerticalLayout {
+        spacing: 3px; horizontal-stretch: 1; alignment: center;
+        Text { text: root.label; color: root.dimmed ? Theme.text-faint : Theme.text-primary; font-size: 14px; font-weight: 500; }
+        if root.desc != "": Text { text: root.desc; color: Theme.text-muted; font-size: 12.5px; wrap: word-wrap; }
+    }
+    VerticalLayout { alignment: center; @children }
+}
+
+export component SettingsDivider inherits Rectangle {
+    height: 1px; background: Theme.border-subtle;
+}
+
+export component SettingsSectionTitle inherits Text {
+    color: Theme.text-muted;
+    font-size: 11px; font-weight: 700;
+    letter-spacing: 0.6px;
+    horizontal-stretch: 1;
+}
+
+export component SettingsGroupTitle inherits VerticalLayout {
+    in property <string> title;
+    in property <string> desc: "";
+    spacing: 4px;
+    Text { text: root.title; color: Theme.text-primary; font-size: 15px; font-weight: 700; }
+    if root.desc != "": Text { text: root.desc; color: Theme.text-muted; font-size: 12.5px; wrap: word-wrap; }
+}
+
+export component NavRow inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-name;
+    in property <bool> selected: false;
+    in property <string> trailing: "";
+    callback clicked();
+    height: 34px; border-radius: 8px;
+    background: row-touch.has-hover ? Theme.bg-hover : transparent;
+    Rectangle {
+        x: 0px; y: 8px; width: 3px; height: 18px; border-radius: 2px;
+        background: root.selected ? Theme.accent : transparent;
+    }
+    HorizontalLayout {
+        padding-left: 10px; padding-right: 8px; spacing: 10px; cross-axis-alignment: center;
+        Icon { name: root.icon-name; size: 18px; tint: root.selected ? Theme.accent : Theme.text-muted; vertical-stretch: 0; }
+        Text { text: root.label; color: root.selected ? Theme.text-primary : Theme.text-secondary; font-size: 13.5px; font-weight: root.selected ? 600 : 450; vertical-alignment: center; horizontal-stretch: 1; }
+        if root.trailing != "": Text { text: root.trailing; color: Theme.text-faint; font-size: 11px; vertical-alignment: center; }
+    }
+    row-touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Small section label (caps).
+export component Eyebrow inherits Text {
+    color: Theme.text-faint;
+    font-size: 10.5px; font-weight: 700;
+    letter-spacing: 0.7px;
+}

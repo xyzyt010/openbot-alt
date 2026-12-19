@@ -1,0 +1,241 @@
+// Floating companion windows: Dynamic Island notch, AgentDock and tray.
+// These are frameless top-layer windows driven by main.rs.
+import "./fonts/Inter-Regular.ttf";
+import "./fonts/Inter-Medium.ttf";
+import "./fonts/Inter-SemiBold.ttf";
+import "./fonts/Inter-Bold.ttf";
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+
+// Dynamic island / notch overlay (separate frameless window driven from Rust).
+// Replicates upstream behaviour (observed live on 0.88.0):
+//  idle compact: black pill 268x32 (notch 192 + 38px ears), bot in leading ear,
+//    greeting emoji in trailing ear (8s flip cycle, wave at cycle start);
+//  hover: pill grows +32w/+8h, ear content scales up;
+//  badge modes (working/failed/...): hover >300ms or click expands to 420px
+//    panel with shoulder fillets 6->19px and bottom radius 14->24px;
+//  leave: collapse after 100ms. Sizes spring (open k224 ζ1 / close k195 ζ1).
+export component NotchWindow inherits Window {
+    default-font-family: "Inter";
+    title: "OpenBot Alt Notch";
+    no-frame: true;
+    always-on-top: root.notch-on-top;
+    in property <bool> notch-on-top: true;
+    preferred-width: 268px;
+    preferred-height: 32px;
+    background: transparent;
+    in property <string> notch-title;
+    in property <string> subtitle;
+    in property <bool> expanded;
+    in property <string> pill-path;
+    in property <float> notch-w: 268;
+    in property <float> notch-h: 32;
+    in property <string> body-path;
+    in property <string> eye1-path;
+    in property <string> eye2-path;
+    in property <color> bot-color;
+    in property <color> eye-color;
+    in property <string> greeting;
+    in property <float> greeting-rot: 0;
+    in property <float> greeting-scale-y: 1;
+    in property <bool> greeting-visible;
+    in property <bool> show-badge;
+    in property <string> badge-text;
+    in property <color> badge-color;
+    in property <bool> show-title;
+    in property <string> ear-bot-mood;
+    in-out property <bool> pill-hovered: pill-area.has-hover;
+    changed pill-hovered => { root.notch-hover(root.pill-hovered); }
+    callback clicked();
+    callback notch-hover(bool);
+    callback notch-open-chat();
+    Rectangle {
+        width: 100%; height: 100%;
+        background: transparent;
+        VerticalLayout {
+            alignment: start;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: root.notch-w * 1px;
+                    height: root.notch-h * 1px;
+                    // pill silhouette with concave shoulder fillets
+                    Path {
+                        width: 100%; height: 100%;
+                        viewbox-width: root.notch-w; viewbox-height: root.notch-h;
+                        commands: root.pill-path;
+                        fill: #000000;
+                        stroke: #ffffff14; stroke-width: 1px;
+                    }
+                    pill-area := TouchArea {
+                        clicked => { root.clicked(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px; padding-top: 4px; padding-bottom: 4px;
+                        alignment: space-between;
+                        // leading group: bot + title
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle {
+                                width: 24px; height: 24px;
+                                Path { width: 24px; height: 24px; viewbox-width: 120; viewbox-height: 120; commands: root.body-path; fill: root.bot-color; }
+                                Path { width: 24px; height: 24px; viewbox-width: 120; viewbox-height: 120; commands: root.eye1-path; fill: root.eye-color; }
+                                Path { width: 24px; height: 24px; viewbox-width: 120; viewbox-height: 120; commands: root.eye2-path; fill: root.eye-color; }
+                            }
+                            if root.show-title: VerticalLayout {
+                                Text { text: root.notch-title; color: #ffffff; font-size: 13px; font-weight: 700; }
+                                if root.expanded: Text { text: root.subtitle; color: #dcdcdc; font-size: 11px; wrap: word-wrap; width: 260px; }
+                                if root.expanded: HorizontalLayout {
+                                    spacing: 4px;
+                                    VerticalLayout { alignment: center; Icon { name: "open_in_new"; size: 12px; tint: #7dd3fc; } }
+                                    Text { text: "Open chat" + (root.ear-bot-mood != "" ? " · " + root.ear-bot-mood : ""); color: #7dd3fc; font-size: 12px; font-weight: 600; vertical-alignment: center;
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.notch-open-chat(); } } }
+                                }
+                            }
+                        }
+                        // trailing group: greeting emoji or mode badge (right ear)
+                        HorizontalLayout {
+                            spacing: 6px;
+                            if root.greeting-visible: Text {
+                                text: root.greeting;
+                                color: #f5c542;
+                                font-size: 15px;
+                                transform-rotation: root.greeting-rot * 1deg;
+                                transform-scale-y: root.greeting-scale-y;
+                            }
+                            if root.show-badge: Rectangle {
+                                background: root.badge-color;
+                                border-radius: 8px;
+                                height: 16px;
+                                HorizontalLayout {
+                                    padding-left: 6px; padding-right: 6px;
+                                    Text { text: root.badge-text; color: #ffffff; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// System tray (Slint built-in, ksni on Linux / Shell_NotifyIconW on Windows).
+// Close-to-tray: main window hides, daemon keeps running in background.
+export component AppTray inherits SystemTrayIcon {
+    icon: @image-url("../assets/tray.png");
+    tooltip: "OpenBot Alt";
+    callback show-window();
+    callback quit-app();
+    Menu {
+        MenuItem { title: "Open OpenBot Alt"; activated => { show-window(); } }
+        MenuItem { title: "Quit GUI (daemon keeps running)"; activated => { quit-app(); } }
+    }
+}
+
+// AgentDock — side floating panel (upstream: 502x640 window at screen edge,
+// 380x560 r24 panel + 64px seat column, seats 44px pitch 54, liquid neck,
+// tucked 96px off-edge; shows ALL agent bots as seats).
+export struct SeatRow { id: string, name: string, color: color, mood: string, body-path: string, eye1-path: string, eye2-path: string, eye-color: color }
+
+export component DockWindow inherits Window {
+    default-font-family: "Inter";
+    title: "OpenBot Alt Dock";
+    no-frame: true;
+    always-on-top: true;
+    preferred-width: 64px;
+    preferred-height: 240px;
+    background: transparent;
+    in property <[SeatRow]> seats;
+    in property <bool> panel-open;
+    in property <string> panel-title;
+    in property <string> panel-text;
+    in property <color> panel-color;
+    in property <string> panel-body-path;
+    in property <string> panel-eye1-path;
+    in property <string> panel-eye2-path;
+    in property <color> panel-eye-color;
+    in property <string> neck-path;
+    in property <float> dock-shift: 0;
+    in-out property <bool> dock-hovered: dock-area.has-hover;
+    changed dock-hovered => { root.dock-hover(root.dock-hovered); }
+    callback seat-clicked(string);
+    callback add-clicked();
+    callback open-chat(string);
+    callback dock-hover(bool);
+    callback panel-close();
+
+    Rectangle {
+        width: 100%; height: 100%;
+        background: transparent;
+        // liquid neck joining panel to the selected seat (goo approximation)
+        if root.panel-open: Path {
+            width: 100%; height: 100%;
+            viewbox-width: 502; viewbox-height: 640;
+            commands: root.neck-path;
+            fill: #17171c;
+        }
+        Rectangle {
+          x: root.dock-shift * 1px;
+          width: 100%; height: 100%;
+          HorizontalLayout {
+            alignment: end;
+            spacing: 18px;
+            // slide-out panel
+            if root.panel-open: Rectangle {
+                width: 380px; height: 560px;
+                border-radius: 24px;
+                background: #17171cf2;
+                border-color: #ffffff14; border-width: 1px;
+                VerticalLayout {
+                    padding: 16px; spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            width: 44px; height: 44px;
+                            Path { width: 44px; height: 44px; viewbox-width: 120; viewbox-height: 120; commands: root.panel-body-path; fill: root.panel-color; }
+                            Path { width: 44px; height: 44px; viewbox-width: 120; viewbox-height: 120; commands: root.panel-eye1-path; fill: root.panel-eye-color; }
+                            Path { width: 44px; height: 44px; viewbox-width: 120; viewbox-height: 120; commands: root.panel-eye2-path; fill: root.panel-eye-color; }
+                        }
+                        VerticalLayout {
+                            Text { text: root.panel-title; color: #f2f2f5; font-size: 16px; font-weight: 700; }
+                            Text { text: "Open chat"; color: #7dd3fc; font-size: 12px;
+                                TouchArea { clicked => { root.open-chat(root.panel-title); } } }
+                        }
+                        Rectangle { width: 0px; horizontal-stretch: 1; }
+                        Rectangle {
+                            width: 28px; height: 28px; border-radius: 8px; vertical-stretch: 0;
+                            Icon { name: "close"; size: 16px; tint: Theme.text-muted; }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.panel-close(); } }
+                        }
+                    }
+                    Text { text: root.panel-text; color: #c9c9d1; font-size: 13px; wrap: word-wrap; vertical-stretch: 1; }
+                }
+            }
+            // seats column (all bots) + add seat
+            Rectangle {
+                width: 64px;
+                background: transparent;
+                dock-area := TouchArea { width: 100%; height: 100%; }
+                VerticalLayout {
+                    padding: 10px; spacing: 10px; alignment: center;
+                    for seat in root.seats: Rectangle {
+                        width: 44px; height: 44px; border-radius: 22px;
+                        background: transparent;
+                        Path { width: 44px; height: 44px; viewbox-width: 120; viewbox-height: 120; commands: seat.body-path; fill: seat.color; }
+                        Path { width: 44px; height: 44px; viewbox-width: 120; viewbox-height: 120; commands: seat.eye1-path; fill: seat.eye-color; }
+                        Path { width: 44px; height: 44px; viewbox-width: 120; viewbox-height: 120; commands: seat.eye2-path; fill: seat.eye-color; }
+                        TouchArea { clicked => { root.seat-clicked(seat.id); } }
+                    }
+                    Rectangle {
+                        width: 44px; height: 44px; border-radius: 22px;
+                        background: Theme.bg-hover;
+                        Icon { name: "add"; size: 20px; tint: Theme.text-primary; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.add-clicked(); } }
+                    }
+                }
+            }
+        }
+        }
+    }
+}

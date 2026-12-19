@@ -40,6 +40,7 @@ struct AppState {
     workers_paused: Arc<TokioMutex<std::collections::HashSet<String>>>,
     cf_child: Arc<TokioMutex<Option<tokio::process::Child>>>,
     cf_url: Arc<TokioMutex<Option<String>>>,
+    ot_child: Arc<TokioMutex<Option<tokio::process::Child>>>,
     model_cache: Arc<TokioMutex<HashMap<String, (std::time::Instant, Vec<ob_core::harness::ModelInfo>)>>>,
     secrets: Arc<SecretStore>,
     flows: auth_flows::FlowMap,
@@ -156,6 +157,26 @@ async fn info(State(st): State<AppState>) -> Json<Value> {
         "prefer_tailscale": cfg.prefer_tailscale}))
 }
 
+/// Pick the live pairing URL. OpenTunnel is the default transport; Tailscale
+/// wins when prefer_tailscale is set; Cloudflare and local loopback are the
+/// fallbacks. Returns (url, transport tag).
+fn pick_pair_url(cfg: &ob_core::Config, ts: &ob_core::tunnel::TunnelStatus, live_cf: Option<String>) -> (String, String) {
+    let ot_live = if ts.opentunnel_running { ts.opentunnel_url.clone() } else { None };
+    let cf = live_cf.or_else(|| ts.cloudflare_public_url.clone());
+    let tsu = ts.tailscale_url.clone();
+    let local = format!("http://127.0.0.1:{}", cfg.port);
+    if cfg.prefer_tailscale && tsu.is_some() {
+        return (tsu.unwrap(), "tailscale".into());
+    }
+    if cfg.prefer_opentunnel {
+        if let Some(u) = ot_live.clone() { return (u, "opentunnel".into()); }
+    }
+    if let Some(u) = cf { return (u, "cloudflare".into()); }
+    if let Some(u) = ot_live { return (u, "opentunnel".into()); }
+    if let Some(u) = tsu { return (u, "tailscale".into()); }
+    (local, "local".into())
+}
+
 async fn pair_start(State(st): State<AppState>) -> Json<PairStartResponse> {
     // 6-digit code from a CSPRNG (uuid v4 bytes), 5-minute expiry.
     // (Previously derived from the timestamp — guessable within the window.)
@@ -165,16 +186,13 @@ async fn pair_start(State(st): State<AppState>) -> Json<PairStartResponse> {
     let now = now_ts();
     pairs.retain(|_, exp| *exp > now); // prune expired codes
     pairs.insert(code.clone(), now + 300);
+    drop(pairs);
     let cfg = st.cfg.lock().await.clone();
     let ts = ob_core::tunnel::status(&cfg).await;
-    // Primary route: Cloudflare public URL; Tailscale only when preferred.
-    let url = if cfg.prefer_tailscale {
-        ts.tailscale_url.clone().or(ts.cloudflare_public_url.clone())
-    } else {
-        ts.cloudflare_public_url.clone().or(ts.tailscale_url.clone())
-    }.unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port));
+    let live_cf = st.cf_url.lock().await.clone();
+    let (url, via) = pick_pair_url(&cfg, &ts, live_cf);
     let qr = format!("openbot-alt://pair?url={url}&code={code}");
-    Json(PairStartResponse { code, server_url: url, expires_at: now_ts() + 300, qr_payload: qr })
+    Json(PairStartResponse { code, server_url: url, expires_at: now_ts() + 300, qr_payload: qr, via })
 }
 
 async fn pair(State(st): State<AppState>, Json(req): Json<PairRequest>) -> Result<Json<PairResponse>, StatusCode> {
@@ -199,15 +217,10 @@ async fn pair(State(st): State<AppState>, Json(req): Json<PairRequest>) -> Resul
     let token = uuid::Uuid::new_v4().to_string();
     st.store.add_token_hash(ob_core::store::sha256_hex(&token)).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let cfg = st.cfg.lock().await.clone();
-    // Prefer the LIVE tunnel URL (quick tunnel or named) over the configured one,
-    // with the same primary/secondary preference as pair_start.
+    // Same transport preference as pair_start (OpenTunnel primary).
+    let ts = ob_core::tunnel::status(&cfg).await;
     let live_cf = st.cf_url.lock().await.clone();
-    let url = if cfg.prefer_tailscale {
-        let ts = ob_core::tunnel::status(&cfg).await;
-        ts.tailscale_url.clone().or(live_cf).or(ts.cloudflare_public_url.clone())
-    } else {
-        live_cf.or_else(|| cfg.cloudflare_public_url())
-    }.unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port));
+    let (url, _via) = pick_pair_url(&cfg, &ts, live_cf);
     Ok(Json(PairResponse { token, server_url: url, protocol_version: PROTOCOL_VERSION }))
 }
 
@@ -713,9 +726,22 @@ async fn prune_cf_child(st: &AppState) {
     }
 }
 
+async fn prune_ot_child(st: &AppState) {
+    let mut guard = st.ot_child.lock().await;
+    let exited = match guard.as_mut() {
+        Some(c) => matches!(c.try_wait(), Ok(Some(_))),
+        None => false,
+    };
+    if exited {
+        *guard = None;
+        tracing::warn!("opentunnel serve child exited");
+    }
+}
+
 async fn tunnels(State(st): State<AppState>, h: HeaderMap) -> Result<Json<ob_core::tunnel::TunnelStatus>, StatusCode> {
     require_auth(&st, &h).await?;
     prune_cf_child(&st).await;
+    prune_ot_child(&st).await;
     let cfg = st.cfg.lock().await.clone();
     let mut s = ob_core::tunnel::status(&cfg).await;
     s.cloudflare_running = st.cf_child.lock().await.is_some();
@@ -723,6 +749,47 @@ async fn tunnels(State(st): State<AppState>, h: HeaderMap) -> Result<Json<ob_cor
         if let Some(u) = st.cf_url.lock().await.clone() { s.cloudflare_public_url = Some(u); }
     }
     Ok(Json(s))
+}
+
+async fn ot_start(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    let cfg = st.cfg.lock().await.clone();
+    match ob_core::tunnel::start_opentunnel(&cfg).await {
+        Ok((local, child)) => {
+            if let Some(child) = child {
+                if let Some(mut old) = st.ot_child.lock().await.take() { let _ = old.kill().await; }
+                *st.ot_child.lock().await = Some(child);
+            }
+            let s = ob_core::tunnel::status(&cfg).await;
+            let _ = st.tx.send(ServerEvent { kind: "tunnel.update".into(), agent_id: None, payload: json!({"opentunnel_url": s.opentunnel_url, "service": local.service}) });
+            Ok(Json(json!({"ok": true, "url": local.url, "service": local.service, "status": s})))
+        }
+        Err(e) => Err((StatusCode::BAD_REQUEST, Json(json!({"error": format!("{e}")})))),
+    }
+}
+
+async fn ot_stop(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    if let Some(mut c) = st.ot_child.lock().await.take() { let _ = c.kill().await; }
+    let cfg = st.cfg.lock().await.clone();
+    if let Err(e) = ob_core::tunnel::stop_opentunnel(&cfg).await {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": format!("{e}")}))));
+    }
+    let s = ob_core::tunnel::status(&cfg).await;
+    let _ = st.tx.send(ServerEvent { kind: "tunnel.update".into(), agent_id: None, payload: json!({"opentunnel_url": null, "service": s.opentunnel_service}) });
+    Ok(Json(json!({"ok": true, "status": s})))
+}
+
+async fn ot_install(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&st, &h).await.map_err(|s| (s, Json(json!({"error": "unauthorized"}))))?;
+    match ob_core::tunnel::install_opentunnel().await {
+        Ok(bin) => {
+            let cfg = st.cfg.lock().await.clone();
+            let s = ob_core::tunnel::status(&cfg).await;
+            Ok(Json(json!({"ok": true, "binary": bin, "status": s})))
+        }
+        Err(e) => Err((StatusCode::BAD_REQUEST, Json(json!({"error": format!("{e}")})))),
+    }
 }
 
 async fn cf_start(State(st): State<AppState>, h: HeaderMap, Json(body): Json<Value>) -> Result<Json<Value>, StatusCode> {
@@ -939,6 +1006,8 @@ async fn settings_get(State(st): State<AppState>, h: HeaderMap) -> Result<Json<V
         "cloudflare_public_url": cfg.cloudflare_public_url(),
         "user_id": cfg.user_id, "tunnel_domain": cfg.tunnel_domain,
         "prefer_tailscale": cfg.prefer_tailscale, "cloudflare_autostart": cfg.cloudflare_autostart,
+        "prefer_opentunnel": cfg.prefer_opentunnel, "opentunnel_profile": cfg.opentunnel_profile,
+        "opentunnel_autostart": cfg.opentunnel_autostart,
         "send_shortcut": cfg.send_shortcut, "sort_chats": cfg.sort_chats,
         "compact_actions": cfg.compact_actions, "show_steps": cfg.show_steps,
         "notify_failures": cfg.notify_failures, "notify_task_replies": cfg.notify_task_replies,
@@ -994,6 +1063,9 @@ async fn settings_post(State(st): State<AppState>, h: HeaderMap, Json(body): Jso
     if let Some(v) = body.get("tunnel_domain").and_then(|v| v.as_str()) { cfg.tunnel_domain = ob_core::config::Config::normalize_host(v); }
     if let Some(v) = body.get("prefer_tailscale").and_then(|v| v.as_bool()) { cfg.prefer_tailscale = v; }
     if let Some(v) = body.get("cloudflare_autostart").and_then(|v| v.as_bool()) { cfg.cloudflare_autostart = v; }
+    if let Some(v) = body.get("prefer_opentunnel").and_then(|v| v.as_bool()) { cfg.prefer_opentunnel = v; }
+    if let Some(v) = body.get("opentunnel_profile").and_then(|v| v.as_str()) { cfg.opentunnel_profile = ob_core::tunnel::opentunnel_profile(v); }
+    if let Some(v) = body.get("opentunnel_autostart").and_then(|v| v.as_bool()) { cfg.opentunnel_autostart = v; }
     if let Some(v) = body.get("send_shortcut").and_then(|v| v.as_str()) { if v == "enter" || v == "ctrl-enter" { cfg.send_shortcut = v.into(); } }
     if let Some(v) = body.get("sort_chats").and_then(|v| v.as_str()) { if ["unread", "recent", "manual"].contains(&v) { cfg.sort_chats = v.into(); } }
     if let Some(v) = body.get("compact_actions").and_then(|v| v.as_bool()) { cfg.compact_actions = v; }
@@ -1221,6 +1293,7 @@ async fn main() -> anyhow::Result<()> {
         pair_failures: Arc::new(TokioMutex::new(Vec::new())),
         workers_paused: Arc::new(TokioMutex::new(std::collections::HashSet::new())),
         cf_child: Arc::new(TokioMutex::new(None)), cf_url: Arc::new(TokioMutex::new(None)),
+        ot_child: Arc::new(TokioMutex::new(None)),
         model_cache: Arc::new(TokioMutex::new(HashMap::new())),
         secrets,
         flows: Arc::new(TokioMutex::new(HashMap::new())),
@@ -1251,6 +1324,20 @@ async fn main() -> anyhow::Result<()> {
             match start_cf(&s3, "named", "").await {
                 Ok(v) => tracing::info!("cloudflare named tunnel autostart: {:?}", v.0),
                 Err(code) => tracing::warn!("cloudflare named tunnel autostart skipped/failed: {code}"),
+            }
+        });
+    }
+
+    if cfg.opentunnel_autostart {
+        let s4 = st.clone();
+        tokio::spawn(async move {
+            let cfg = s4.cfg.lock().await.clone();
+            match ob_core::tunnel::start_opentunnel(&cfg).await {
+                Ok((local, child)) => {
+                    if let Some(child) = child { *s4.ot_child.lock().await = Some(child); }
+                    tracing::info!("opentunnel autostart: {:?} (service {})", local.url, local.service);
+                }
+                Err(e) => tracing::warn!("opentunnel autostart skipped/failed: {e}"),
             }
         });
     }
@@ -1289,6 +1376,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/tunnels", get(tunnels))
         .route("/api/tunnels/cloudflare/start", post(cf_start))
         .route("/api/tunnels/cloudflare/stop", post(cf_stop))
+        .route("/api/tunnels/opentunnel/start", post(ot_start))
+        .route("/api/tunnels/opentunnel/stop", post(ot_stop))
+        .route("/api/tunnels/opentunnel/install", post(ot_install))
         .route("/api/stt/status", get(stt_status))
         .route("/api/stt/download", post(stt_download))
         .route("/api/stt/transcribe", post(stt_transcribe))

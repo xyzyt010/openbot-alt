@@ -15,17 +15,18 @@ managed CLI downloads with hourly update checks, phone control — rebuilt as:
 | Dictation animation | — | opencode-android **DotScope** LED oscilloscope + hold-to-talk circle (ported specs) |
 | STT | cloud APIs | **Fully local**: Cohere Transcribe 2 Nano 450M (q4f16, CPU, verified) + Cohere Transcribe 2 2B (q4f16, verified on CPU; GPU via opt-in CUDA/DirectML builds) downloadable models, auto-downloaded, always-on clean-mode VAD; optional Groq Whisper-large-v3-turbo by API key |
 | TTS | cloud APIs | **Fully local, downloadable voices**: Kokoro-82M (54 voices, sherpa-onnx), Pocket TTS (Kyutai), Supertonic 3 (direct ONNX, verified live) |
-| Reachability | WebRTC/Signal (Cloudflare tunnel retired upstream) | **Cloudflare Tunnel** primary: whole app at `https://bot.yellod.dpdns.org`, each user/server at `https://<user-id>.bot.yellod.dpdns.org` (same tunnel, wildcard ingress; quick-tunnel fallback). **Tailscale** private secondary: per-user tailnet login in-app, MagicDNS direct, devices only on your tailnet. See `docs/networking.md` |
+| Reachability / pairing | WebRTC/Signal (Cloudflare tunnel retired upstream) | **OpenTunnel** primary pairing transport: blind TLS tunnel (`anomalyco/opentunnel`), TLS terminates locally, deploy-once `https://<route>.<id>.opentunnel.xyz` URL installable/connectable in-app, QR + one-time code. **Cloudflare Tunnel** fallback (whole app at `https://bot.yellod.dpdns.org`, per-user subdomains, quick tunnel). **Tailscale** private secondary (per-user tailnet, MagicDNS direct). Local loopback needs neither. See `docs/networking.md` |
 
 ## Status (verified on the dev machine, 2026-12-19)
 
+- ✅ **v0.3.0 native UI frontend (2026-12-19)**: redesigned Slint + Skia desktop UI with a crisp neutral-black/light theme system (`theme.slint`), native Material Symbols vectors (168 icons from Google's set), official provider brand marks (LobeHub/Simple Icons/T3 Code → `brands.slint`), left rail + agent/harness sidebar, OpenBot chat with Bloub hero and clean bubbles, unified composer with T3-style model + reasoning-effort picker, full pages for Providers, Threads, Usage, Files, Workflows and New agent, in-app auth dialog with QR/device code, agent profile drawer + `AGENTS.md` editor, and a complete 16-section Settings area (General, Appearance, Notifications, Voice & dictation, Keyboard, App behavior, Dynamic Island, Agent dock, Updates, Local overview, Providers, Personality, Agent defaults, Storage, Network & pairing, About). **OpenTunnel pairing** is integrated end-to-end: backend install (SHA-256 verified)/start/stop, managed `serve` child, status + URL in `/api/tunnels`, pairing preference with Cloudflare/Tailscale fallbacks, and a polished Pair modal; verified live on Xvfb + Skia: in-app install, connect/provision, fresh QR/code, public `https://<route>.<id>.opentunnel.xyz/health`, and pairing through the public URL. Live-verified also: model+effort switch persisted, new-agent creation (Bloub/colour/instructions), profile save, workspace `AGENTS.md` save, provider catalog page, settings pages, light theme, and chat round-trip (`Reply with exactly OK` → `OK`).
 - ✅ **v0.2 backend + UI haul**: 20 harnesses with auth methods and live in-app sign-in/out flows (CLI PTY, ACP, OpenCode account device flow with QR/code, Pi OAuth/paste, API keys in 0600 local storage), metadata-rich live model catalogs (context/output/vision/reasoning efforts/default), unified runner with profile/instructions/history composition, agent switching + per-send overrides, and Slint/Android UIs for T3-style model+effort picker, harness auth dialogs, and OpenBot agent profile/`AGENTS.md` editor. Live-verified on virtual X display: picker model+effort persisted, OpenCode device flow + cancel, profile save, workspace file save, and chat round-trip through the runner (`Reply with exactly OK` → `OK`).
 - ✅ `cargo test --workspace` green (Bloub math, SHA-256, VAD/segmenter, DotScope, q4f16 file selection, mel frontend, auth parsers, runner/ACP/secrets).
 - ✅ Daemon E2E: pair → create agent → queue message → real OpenCode run (`opencode/big-pickle`, free model pulled **live** via `opencode models`) → assistant replied through the FIFO queue.
 - ✅ Harness detection: env override → managed → system precedence; found OpenCode 2.5.1 + Antigravity on this machine.
 - ✅ STT model auto-download (q4f16 encoder+decoder, 373 MB) and **real local transcription on CPU**:
   `POST /api/stt/transcribe` on the JFK test wav → *"Ask not what your country can do for you. Ask what you can do for your country."* (~4 s incl. load).
-- ✅ GUI builds (Slint/Skia, 2026-12-17; the LVGL port of 2026-12-15 is superseded) with animated Bloub bot (**Classic** + **Felt** styles, polygon canvas layers at 30 fps vs the old Slint 80 fps paths), **dark/light themes**, Dynamic Island notch pill (spring sizes, ASCII greeting cycle, hover-expand, Open-chat action) and AgentDock (all bots as seats + slide-out panel) as in-window overlays, quickstt-style recording pill + DotScope dictation traces, new-agent dialog, message hover actions (speak/copy/retry/delete), real QR pairing (LVGL qrcode widget), icon rail + bottom computer switcher (writes follow the selected server), and a full Settings page (General / Appearance / Notifications / Voice / Keyboard / App behavior / Dynamic Island / Agent dock / Updates / Local: General / Providers / Personality / Agent defaults / Storage / Network / About) mirroring upstream's menu organisation (see `docs/research-openbot-menus.md`). Verified on virtual displays (`scripts/gui-verify.sh` scenarios + `OPENBOT_GUI_SNAPSHOT` captures, interactive xdotool tests: send/Enter-send, settings toggle round-trip to the daemon, create-agent through the dialog, pair QR, dictation pill, dock panel).
+- ✅ GUI builds (Slint/Skia, verified under Xvfb with Skia and femtovg) with animated Bloub bot (**Classic** + **Felt** styles), **dark/light themes**, Dynamic Island notch pill (spring sizes, greeting cycle, hover-expand, open-chat action), AgentDock (all bots as seats + slide-out panel), DotScope dictation pill, QR pairing modal (OpenTunnel-first), T3-style model/effort picker, provider brand marks, and the full 16-section Settings area. Verified on virtual displays with interactive xdotool scenarios plus screenshots read back (screenshots kept in `/tmp/opencode/ui-shots-v030` on the dev box).
 - ✅ Android: `./gradlew :app:assembleDebug` **builds** (103 MB debug APK, ONNX Runtime native libs included; CameraX QR pairing, local Cohere STT service with FLOAT16-correct decoder tensors, KeyStore-encrypted token). JVM unit tests pass; on-device run still pending (no emulator/device on the dev box).
 - ✅ TTS: Supertonic 3 direct-ONNX, Kokoro-82M (54 voices) and Pocket TTS all verified live via the provisioned sherpa-onnx runtime. All downloadable/selectable from Settings.
 - ⏳ Desktop always-on mic dictation (`--features stt-live`) needs ALSA headers on Linux (`sudo apt install libasound2-dev`).
@@ -36,17 +37,15 @@ research reports (openbot backend, animations, Cohere STT, Rust stack).
 ## Build & run (Linux x86_64 / Windows x86_64)
 
 ```bash
-# build deps for the LVGL GUI: libclang (bindgen) + SDL2 headers/lib + pkg-config
-#   Debian/Ubuntu: sudo apt install libclang-dev clang pkg-config libsdl2-dev
-#   (this dev box has no sudo: libclang was apt-downloaded to /tmp/opencode/libclang-deb;
-#    `source scripts/lvgl-env.sh` points bindgen at it)
-source scripts/lvgl-env.sh   # no-op when system libclang is installed
+# Linux build deps for the Slint/Skia GUI: clang/libclang (Skia bindings) + pkg-config
+#   Debian/Ubuntu: sudo apt install clang libclang-dev pkg-config libxkbcommon-dev \
+#                  libfontconfig1-dev libgl1-mesa-dev libvulkan-dev
+#   (this dev box has no sudo; the build works with the system toolchain + Cargo cache)
 
-# daemon + GUI (ob-server defaults now include ONNX STT/TTS decode)
-cargo build --workspace
-cargo build -p ob-server   # /api/stt/transcribe + Supertonic decode work out of the box
-./target/debug/openbotd &                          # listens on 127.0.0.1:4319
-./target/debug/openbot-gui                         # attaches to daemon (spawns it if absent)
+# daemon + GUI
+cargo build --release -p ob-server -p ob-gui
+./target/release/openbotd &                        # listens on 127.0.0.1:4319
+./target/release/openbot-gui                       # attaches to daemon (spawns it if absent)
 
 # desktop always-on mic dictation (Linux needs: sudo apt install libasound2-dev)
 cargo build -p ob-gui --features stt-live
@@ -63,14 +62,15 @@ the Cohere Nano STT model on first run (config: `~/.config/openbot-alt/config.js
 
 1. Desktop GUI shows a 6-digit pairing code (or use `/api/pair/start`).
 2. Phone app: enter server URL + code, or scan `openbot-alt://pair?url=…&code=…`.
-3. Reachability (Settings → Network): **Cloudflare (primary)** — the app
-   runs at `https://bot.yellod.dpdns.org`; set a user-id and your install
-   becomes `https://<user-id>.bot.yellod.dpdns.org` on the same named
-   tunnel (token-authenticated API behind TLS). **Tailscale (private)** —
-   "Connect Tailscale…" opens your own tailnet login; once connected the
-   app is reachable only by your tailnet devices at
-   `http://<device>.<tailnet>.ts.net:4319` (auto-detected). Local use needs
-   neither. Full model + one-time DNS steps: `docs/networking.md`.
+3. Reachability (Settings → Network & pairing): **OpenTunnel (primary)** —
+   a blind TLS tunnel (`anomalyco/opentunnel`) gives this computer a
+   `https://<route>.<id>.opentunnel.xyz` URL; TLS terminates locally so the
+   relay never sees plaintext or the private key. Install/connect it from
+   the Pair modal or Settings; pairing QR codes and links use it whenever it
+   is connected. **Cloudflare** (`https://bot.yellod.dpdns.org`, optional
+   per-user subdomain) and **Tailscale** (private tailnet, auto-detected)
+   remain fallbacks; local loopback needs neither. Full steps + API surface:
+   `docs/networking.md`.
 
 ### Android
 

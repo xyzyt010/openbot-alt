@@ -155,6 +155,7 @@ data class PairStartResponse(
     @SerialName("server_url") val serverUrl: String = "",
     @SerialName("expires_at") val expiresAt: Long = 0,
     @SerialName("qr_payload") val qrPayload: String = "",
+    val via: String = "",
 )
 
 @Serializable
@@ -185,6 +186,15 @@ data class TunnelStatus(
     @SerialName("tailscale_magicdns") val tailscaleMagicdns: String? = null,
     @SerialName("tailscale_ip") val tailscaleIp: String? = null,
     @SerialName("tailscale_url") val tailscaleUrl: String? = null,
+    @SerialName("opentunnel_installed") val opentunnelInstalled: Boolean = false,
+    @SerialName("opentunnel_running") val opentunnelRunning: Boolean = false,
+    @SerialName("opentunnel_service") val opentunnelService: String? = null,
+    @SerialName("opentunnel_url") val opentunnelUrl: String? = null,
+    @SerialName("opentunnel_hostname") val opentunnelHostname: String? = null,
+    @SerialName("opentunnel_route") val opentunnelRoute: String? = null,
+    @SerialName("opentunnel_profile") val opentunnelProfile: String? = null,
+    @SerialName("opentunnel_error") val opentunnelError: String? = null,
+    @SerialName("prefer_opentunnel") val preferOpentunnel: Boolean = true,
 )
 
 @Serializable

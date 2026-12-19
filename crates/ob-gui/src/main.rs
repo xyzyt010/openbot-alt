@@ -1240,12 +1240,25 @@ fn main() {
                     a.get("avatar_color").and_then(|s| s.as_str()).unwrap_or("#3b93f0").to_string(),
                 )).unwrap_or(("cercle".into(), "neutre".into(), "#3b93f0".into()));
                 let sel_name = sel_agent.as_ref().and_then(|a| a.get("name")).and_then(|n| n.as_str()).unwrap_or("").to_string();
-                let tunnel_url = tunnel_v.get("cloudflare_public_url").and_then(|u| u.as_str())
-                    .or_else(|| tunnel_v.get("tailscale_url").and_then(|u| u.as_str())).unwrap_or(&base).to_string();
                 let cf_url_c = tunnel_v.get("cloudflare_public_url").and_then(|u| u.as_str()).unwrap_or("").to_string();
                 let ts_url_c = tunnel_v.get("tailscale_url").and_then(|u| u.as_str()).unwrap_or("").to_string();
                 let ts_connected_c = tunnel_v.get("tailscale_connected").and_then(|v| v.as_bool()).unwrap_or(false);
                 let cf_running_c = tunnel_v.get("cloudflare_running").and_then(|v| v.as_bool()).unwrap_or(false);
+                let ot_url_c = tunnel_v.get("opentunnel_url").and_then(|u| u.as_str()).unwrap_or("").to_string();
+                let ot_running_c = tunnel_v.get("opentunnel_running").and_then(|v| v.as_bool()).unwrap_or(false);
+                let ot_installed_c = tunnel_v.get("opentunnel_installed").and_then(|v| v.as_bool()).unwrap_or(false);
+                let ot_service_c = tunnel_v.get("opentunnel_service").and_then(|v| v.as_str()).unwrap_or("unavailable").to_string();
+                let ot_error_c = tunnel_v.get("opentunnel_error").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let ot_profile_c = settings_v.get("opentunnel_profile").and_then(|v| v.as_str()).unwrap_or("openbot-alt").to_string();
+                let prefer_ot_c = settings_v.get("prefer_opentunnel").and_then(|v| v.as_bool()).unwrap_or(true);
+                let ot_autostart_c = settings_v.get("opentunnel_autostart").and_then(|v| v.as_bool()).unwrap_or(false);
+                // Pairing URL preference mirrors the daemon: OpenTunnel (live) -> Cloudflare -> Tailscale -> local.
+                let tunnel_url = if prefer_ot_c && ot_running_c && !ot_url_c.is_empty() {
+                    ot_url_c.clone()
+                } else if !cf_url_c.is_empty() { cf_url_c.clone() }
+                else if ot_running_c && !ot_url_c.is_empty() { ot_url_c.clone() }
+                else if !ts_url_c.is_empty() { ts_url_c.clone() }
+                else { base.clone() };
                 let user_id_c = settings_v.get("user_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let domain_c = settings_v.get("tunnel_domain").and_then(|v| v.as_str()).unwrap_or("bot.yellod.dpdns.org").to_string();
 
@@ -1302,6 +1315,10 @@ fn main() {
                     }
                 }
                 let mut servers_data: Vec<(String, String, bool, String)> = vec![("This computer".to_string(), format!("http://127.0.0.1:{}", DEFAULT_PORT), client.base == format!("http://127.0.0.1:{}", DEFAULT_PORT), "computer".to_string())];
+                if ot_running_c && !ot_url_c.is_empty() {
+                    let host = tunnel_v.get("opentunnel_hostname").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("opentunnel.xyz");
+                    servers_data.push((format!("OpenTunnel · {host}"), ot_url_c.clone(), client.base == ot_url_c, "lan".to_string()));
+                }
                 if let Some(u) = tunnel_v.get("cloudflare_public_url").and_then(|v| v.as_str()) {
                     servers_data.push(("Cloudflare · bot.yellod.dpdns.org".to_string(), u.to_string(), client.base == u, "cloud".to_string()));
                 }
@@ -1428,6 +1445,8 @@ fn main() {
                         }).collect::<Vec<_>>())));
                         ui.set_harness_ids(slint::ModelRc::new(slint::VecModel::from(harnesses_rc.iter()
                             .map(|h| slint::SharedString::from(h.get("id").and_then(|v| v.as_str()).unwrap_or(""))).collect::<Vec<_>>())));
+                        ui.set_harness_names(slint::ModelRc::new(slint::VecModel::from(harnesses_rc.iter()
+                            .map(|h| slint::SharedString::from(h.get("name").and_then(|v| v.as_str()).unwrap_or(""))).collect::<Vec<_>>())));
                         {
                             let na_idx = ui.get_na_harness_index().max(0) as usize;
                             if let Some(h) = harnesses_rc.get(na_idx) {
@@ -1458,6 +1477,8 @@ fn main() {
                         };
                         ui.set_providers_connected(slint::ModelRc::new(slint::VecModel::from(provider_rows(true))));
                         ui.set_providers_other(slint::ModelRc::new(slint::VecModel::from(provider_rows(false))));
+                        ui.set_providers_signed_in(harnesses_rc.iter().filter(|h| h.get("auth").and_then(|a| a.get("signed_in")).and_then(|v| v.as_bool()).unwrap_or(false)).count() as i32);
+                        ui.set_providers_updates(harnesses_rc.iter().filter(|h| h.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false)).count() as i32);
                         let model_q = ui.get_model_query().to_lowercase();
                         let fav_only = ui.get_favorites_only();
                         let mut model_rows: Vec<ModelRow> = models_rc.iter().filter(|m| {
@@ -1634,6 +1655,15 @@ fn main() {
                         ui.set_ts_url(ts_url_c.clone().into());
                         ui.set_ts_connected(ts_connected_c);
                         ui.set_cf_running(cf_running_c);
+                        ui.set_opentunnel_installed(ot_installed_c);
+                        ui.set_opentunnel_running(ot_running_c);
+                        ui.set_opentunnel_service(ot_service_c.clone().into());
+                        ui.set_opentunnel_url(ot_url_c.clone().into());
+                        ui.set_opentunnel_profile(ot_profile_c.clone().into());
+                        ui.set_opentunnel_error(ot_error_c.clone().into());
+                        ui.set_prefer_opentunnel(prefer_ot_c);
+                        ui.set_opentunnel_autostart(ot_autostart_c);
+                        if !ui.get_opentunnel_profile_dirty() { ui.set_opentunnel_profile_text(ot_profile_c.clone().into()); }
                         ui.set_user_id(user_id_c.clone().into());
                         ui.set_tunnel_domain(domain_c.clone().into());
                         // Prefill network fields from daemon settings, but never
@@ -2004,10 +2034,14 @@ fn main() {
                             Some(start) => {
                                 let code = start.get("code").and_then(|c| c.as_str()).unwrap_or("").to_string();
                                 let payload = start.get("qr_payload").and_then(|c| c.as_str()).unwrap_or("").to_string();
+                                let pair_url = start.get("server_url").and_then(|c| c.as_str()).unwrap_or("").to_string();
+                                let pair_via = start.get("via").and_then(|c| c.as_str()).unwrap_or("local").to_string();
                                 let (path, w, h) = qr_render(&payload);
                                 let _ = slint::invoke_from_event_loop(move || {
                                     if let Some(u) = ui_c.upgrade() {
                                         u.set_pair_code(code.into());
+                                        u.set_pair_url(pair_url.into());
+                                        u.set_pair_via(pair_via.into());
                                         u.set_pair_qr_path(path.into());
                                         u.set_pair_qr_w(w);
                                         u.set_pair_qr_h(h);
@@ -2234,6 +2268,39 @@ fn main() {
         let w3 = ui.as_weak(); ui.on_check_harness(move |id| { spawn_action(&w3, &format!("/api/harnesses/{id}/check-update"), Some(json!({})), "Update check"); });
         let w4 = ui.as_weak(); ui.on_start_tunnel(move |mode| { spawn_action(&w4, "/api/tunnels/cloudflare/start", Some(json!({"mode": mode.to_string()})), "Cloudflare tunnel"); });
         let w5 = ui.as_weak(); ui.on_stop_tunnel(move || { spawn_action(&w5, "/api/tunnels/cloudflare/stop", Some(json!({})), "Cloudflare tunnel stop"); });
+    }
+    {
+        let ui_w = ui.as_weak(); let wake_c = wake.clone();
+        ui.on_opentunnel_action(move |action| {
+            let act = action.to_string();
+            let ui_c = ui_w.clone(); let wake_o = wake_c.clone();
+            let (path, label) = match act.as_str() {
+                "start" => ("/api/tunnels/opentunnel/start", "OpenTunnel connected"),
+                "stop" => ("/api/tunnels/opentunnel/stop", "OpenTunnel disconnected"),
+                "install" => ("/api/tunnels/opentunnel/install", "OpenTunnel installed"),
+                _ => return,
+            };
+            flash_status(&ui_w, if act == "start" { "Connecting OpenTunnel…".into() } else if act == "install" { "Installing OpenTunnel…".into() } else { "Disconnecting OpenTunnel…".into() });
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                if let Ok(rt) = rt {
+                    rt.block_on(async move {
+                        let client = current_client();
+                        match client.post(path, json!({})).await {
+                            Some(v) if v.get("error").is_none() => { flash_status(&ui_c, format!("{label} ✓")); }
+                            Some(v) => {
+                                let msg = v.get("error").and_then(|e| e.as_str()).unwrap_or("OpenTunnel request failed").to_string();
+                                flash_status(&ui_c, msg.clone());
+                                let ui_e = ui_c.clone(); let m = msg.clone();
+                                let _ = slint::invoke_from_event_loop(move || { if let Some(u) = ui_e.upgrade() { u.set_opentunnel_error(m.into()); } });
+                            }
+                            None => flash_status(&ui_c, "OpenTunnel request failed — daemon unreachable".into()),
+                        }
+                        wake_o.notify_one();
+                    });
+                }
+            });
+        });
     }
     {
         let ui_w = ui.as_weak();
