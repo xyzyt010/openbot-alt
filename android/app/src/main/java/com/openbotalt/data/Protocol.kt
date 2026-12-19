@@ -34,6 +34,83 @@ data class ChatMessage(
 )
 
 @Serializable
+data class AuthMethod(
+    val id: String = "",
+    val label: String = "",
+    val description: String = "",
+    val kind: String = "",
+    val interactive: Boolean = false,
+    @SerialName("requires_key") val requiresKey: Boolean = false,
+    @SerialName("key_env") val keyEnv: String? = null,
+    val url: String? = null,
+    @SerialName("target_required") val targetRequired: Boolean = false,
+    @SerialName("default_target") val defaultTarget: String? = null,
+)
+
+@Serializable
+data class HarnessAuthState(
+    val status: String = "unknown",
+    val kind: String = "",
+    val account: String? = null,
+    val email: String? = null,
+    @SerialName("signed_in") val signedIn: Boolean = false,
+    @SerialName("api_key_saved") val apiKeySaved: Boolean = false,
+    @SerialName("api_key_in_use") val apiKeyInUse: Boolean = false,
+    @SerialName("api_key_hint") val apiKeyHint: String? = null,
+    val methods: List<AuthMethod> = emptyList(),
+    @SerialName("sign_in_hint") val signInHint: String = "",
+    val message: String? = null,
+    @SerialName("checked_at") val checkedAt: Long = 0,
+    val providers: List<String> = emptyList(),
+)
+
+@Serializable
+data class AuthFlow(
+    val id: String = "",
+    @SerialName("harness_id") val harnessId: String = "",
+    val method: String = "",
+    val phase: String = "",
+    val flow: String = "",
+    @SerialName("verification_url") val verificationUrl: String? = null,
+    @SerialName("verification_url_complete") val verificationUrlComplete: String? = null,
+    @SerialName("user_code") val userCode: String? = null,
+    val instructions: String? = null,
+    val provider: String? = null,
+    val account: String? = null,
+    val error: String? = null,
+    val message: String? = null,
+    @SerialName("output_tail") val outputTail: String = "",
+    @SerialName("created_at") val createdAt: Long = 0,
+    @SerialName("updated_at") val updatedAt: Long = 0,
+    @SerialName("expires_at") val expiresAt: Long? = null,
+    val active: Boolean = false,
+)
+
+@Serializable
+data class AuthDetail(
+    @SerialName("harness_id") val harnessId: String = "",
+    val auth: HarnessAuthState = HarnessAuthState(),
+    val flow: AuthFlow? = null,
+)
+
+@Serializable
+data class AuthActionResult(
+    val ok: Boolean = false,
+    val flow: AuthFlow? = null,
+    val auth: HarnessAuthState? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class InstructionsFile(
+    @SerialName("file_name") val fileName: String = "AGENTS.md",
+    val exists: Boolean = false,
+    val text: String = "",
+    val limit: Int = 32000,
+    val path: String? = null,
+)
+
+@Serializable
 data class HarnessInfo(
     val id: String = "",
     val name: String = "",
@@ -47,6 +124,10 @@ data class HarnessInfo(
     @SerialName("update_available") val updateAvailable: Boolean = false,
     val installable: Boolean = false,
     @SerialName("sign_in_hint") val signInHint: String = "",
+    val description: String = "",
+    @SerialName("default_model") val defaultModel: String = "",
+    @SerialName("instruction_files") val instructionFiles: List<String> = emptyList(),
+    val auth: HarnessAuthState = HarnessAuthState(),
 )
 
 @Serializable
@@ -58,6 +139,14 @@ data class ModelInfo(
     @SerialName("is_free") val isFree: Boolean = false,
     val source: String = "",
     @SerialName("fetched_at") val fetchedAt: Long = 0,
+    val description: String = "",
+    @SerialName("context_window") val contextWindow: Long? = null,
+    @SerialName("max_output") val maxOutput: Long? = null,
+    @SerialName("reasoning_efforts") val reasoningEfforts: List<String> = emptyList(),
+    @SerialName("default_reasoning_effort") val defaultReasoningEffort: String = "medium",
+    @SerialName("reasoning_effort_configurable") val reasoningEffortConfigurable: Boolean = true,
+    val vision: Boolean = false,
+    @SerialName("is_default") val isDefault: Boolean = false,
 )
 
 @Serializable
@@ -79,7 +168,13 @@ data class PairResponse(
 )
 
 @Serializable
-data class SendMessageRequest(val text: String = "", @SerialName("agent_id") val agentId: String? = null, val model: String? = null)
+data class SendMessageRequest(
+    val text: String = "",
+    @SerialName("agent_id") val agentId: String? = null,
+    val model: String? = null,
+    val harness: String? = null,
+    @SerialName("reasoning_effort") val reasoningEffort: String? = null,
+)
 
 @Serializable
 data class TunnelStatus(

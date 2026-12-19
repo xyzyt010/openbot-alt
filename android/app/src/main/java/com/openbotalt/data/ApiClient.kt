@@ -3,6 +3,9 @@ package com.openbotalt.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -45,6 +48,16 @@ class ApiClient(
         }
     }
 
+    suspend inline fun <reified T> put(path: String, payload: Any?, crossinline encode: (Any?) -> String): Result<T> = io {
+        val bodyStr = encode(payload)
+        val req = request(path).put(bodyStr.toRequestBody(jsonType)).build()
+        http.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) error("HTTP ${resp.code}: $body")
+            json.decodeFromString<T>(body)
+        }
+    }
+
     suspend fun health(): Boolean = io {
         val req = Request.Builder().url("${baseUrl.trimEnd('/')}/health").build()
         http.newCall(req).execute().use { it.isSuccessful }
@@ -69,13 +82,67 @@ class ApiClient(
 
     suspend fun messages(agentId: String): Result<List<ChatMessage>> = get("/api/agents/$agentId/messages")
 
-    suspend fun send(agentId: String, text: String): Result<ChatMessage> =
-        post("/api/agents/$agentId/messages", SendMessageRequest(text)) {
+    suspend fun send(
+        agentId: String,
+        text: String,
+        harness: String? = null,
+        model: String? = null,
+        reasoningEffort: String? = null,
+    ): Result<ChatMessage> =
+        post("/api/agents/$agentId/messages", SendMessageRequest(text = text, model = model, harness = harness, reasoningEffort = reasoningEffort)) {
             json.encodeToString(SendMessageRequest.serializer(), it as SendMessageRequest)
         }
 
+    suspend fun updateAgent(agentId: String, patch: JsonObject): Result<Agent> =
+        put("/api/agents/$agentId", patch) { it.toString() }
+
+    suspend fun agentInstructionsFile(agentId: String): Result<InstructionsFile> =
+        get("/api/agents/$agentId/instructions-file")
+
+    suspend fun saveInstructionsFile(agentId: String, text: String, expected: String? = null): Result<JsonObject> {
+        val payload = buildJsonObject {
+            put("text", JsonPrimitive(text))
+            if (expected != null) put("expected", JsonPrimitive(expected))
+        }
+        return put("/api/agents/$agentId/instructions-file", payload) { it.toString() }
+    }
+
     suspend fun harnesses(): Result<List<HarnessInfo>> = get("/api/harnesses")
     suspend fun models(harnessId: String): Result<List<ModelInfo>> = get("/api/harnesses/$harnessId/models")
+    suspend fun catalog(): Result<JsonObject> = get("/api/catalog")
+    suspend fun harnessAuth(harnessId: String): Result<AuthDetail> = get("/api/harnesses/$harnessId/auth")
+    suspend fun authFlows(): Result<List<AuthFlow>> = get("/api/auth/flows")
+
+    suspend fun startAuth(harnessId: String, method: String, provider: String? = null, key: String? = null): Result<AuthActionResult> {
+        val payload = buildJsonObject {
+            put("method", JsonPrimitive(method))
+            if (!provider.isNullOrBlank()) put("provider", JsonPrimitive(provider))
+            if (!key.isNullOrBlank()) put("key", JsonPrimitive(key))
+        }
+        return post("/api/harnesses/$harnessId/auth/start", payload) { it.toString() }
+    }
+
+    suspend fun respondAuth(harnessId: String, flowId: String?, value: String): Result<AuthActionResult> {
+        val payload = buildJsonObject {
+            if (!flowId.isNullOrBlank()) put("flow_id", JsonPrimitive(flowId))
+            put("value", JsonPrimitive(value))
+        }
+        return post("/api/harnesses/$harnessId/auth/respond", payload) { it.toString() }
+    }
+
+    suspend fun cancelAuth(harnessId: String, flowId: String? = null): Result<AuthActionResult> {
+        val payload = buildJsonObject {
+            if (!flowId.isNullOrBlank()) put("flow_id", JsonPrimitive(flowId))
+        }
+        return post("/api/harnesses/$harnessId/auth/cancel", payload) { it.toString() }
+    }
+
+    suspend fun logoutHarness(harnessId: String, provider: String? = null): Result<AuthActionResult> {
+        val payload = buildJsonObject {
+            if (!provider.isNullOrBlank()) put("provider", JsonPrimitive(provider))
+        }
+        return post("/api/harnesses/$harnessId/auth/logout", payload) { it.toString() }
+    }
     suspend fun tunnels(): Result<TunnelStatus> = get("/api/tunnels")
     suspend fun notch(): Result<NotchPresentation> = get("/api/notch")
 

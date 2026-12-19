@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
                                 },
                             )
                         } else {
-                            ChatScreen(client = client, agent = sel, onBack = { selected = null })
+                            ChatScreen(client = client, agent = sel, onBack = { selected = null }, onAgentUpdated = { selected = it })
                         }
                     }
                 }

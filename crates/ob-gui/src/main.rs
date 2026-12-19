@@ -12,6 +12,7 @@ use ob_core::dotscope::DotScope;
 use ob_core::protocol::*;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -31,10 +32,12 @@ fn pretty_model(id: &str) -> String {
 }
 fn brand_color(id: &str) -> slint::Color {
     let hex = match id {
-        "opencode" => "#2a2a2e", "claude-code" | "claude" => "#d97757", "codex" => "#10a37f",
-        "grok" | "grok-cli" => "#4a4a52", "gemini" | "antigravity" => "#4285f4", "cursor" => "#333340",
-        "cline" => "#7c5cf0", "kimi" => "#222226", "devin" => "#4361ee", "copilot" => "#6e40c9",
+        "opencode" => "#4b5563", "claude-code" | "claude" => "#d97757", "codex" => "#10a37f",
+        "grok" | "grok-cli" => "#6b7280", "gemini" | "antigravity" => "#4285f4", "cursor" => "#52525b",
+        "cline" => "#7c5cf0", "kimi" => "#4b4b55", "devin" => "#4361ee", "copilot" => "#6e40c9",
         "mistral" => "#ff7000", "hermes" => "#b8860b", "pi" => "#00897b",
+        "muse" => "#0866ff", "deepseek" => "#4d6bfe", "openrouter" => "#8b5cf6", "inception" => "#0ea5e9",
+        "t3code" => "#f97316", "ollama" => "#64748b", "lmstudio" => "#10b981",
         _ => {
             const PAL: [&str; 8] = ["#7c5cf0", "#2f7bff", "#10a37f", "#d97757", "#e5484d", "#f08a24", "#4285f4", "#0ea5a4"];
             let mut h: u32 = 0;
@@ -45,6 +48,211 @@ fn brand_color(id: &str) -> slint::Color {
     let (r, g, b) = hex_rgb(hex);
     slint::Color::from_rgb_u8(r, g, b)
 }
+/// Material symbol used as each harness's native logo tile (only Material icons).
+fn harness_icon(id: &str) -> &'static str {
+    match id {
+        "claude" | "claude-code" => "edit_note",
+        "codex" => "terminal",
+        "opencode" => "code",
+        "pi" => "science",
+        "grok" | "grok-cli" => "bolt",
+        "muse" => "sentiment_satisfied",
+        "deepseek" => "psychology",
+        "openrouter" => "router",
+        "inception" => "flare",
+        "antigravity" | "gemini" => "public",
+        "cursor" => "edit",
+        "cline" => "extension",
+        "kimi" => "language",
+        "devin" => "person",
+        "copilot" => "smart_toy",
+        "mistral" => "campaign",
+        "hermes" => "hub",
+        "t3code" => "widgets",
+        "ollama" => "dns",
+        "lmstudio" => "desktop_windows",
+        _ => "terminal",
+    }
+}
+fn auth_method_icon(kind: &str) -> &'static str {
+    match kind {
+        "browser" => "public",
+        "device" => "devices",
+        "paste" => "content_copy",
+        "link" => "link",
+        "api_key" => "key",
+        "terminal" => "terminal",
+        "external" => "open_in_new",
+        _ => "login",
+    }
+}
+fn compact_context(n: u64) -> String {
+    if n >= 1_000_000 {
+        if n % 1_000_000 == 0 { format!("{}M", n / 1_000_000) } else { format!("{:.1}M", n as f64 / 1_000_000.0) }
+    } else if n >= 1_000 { format!("{}K", (n + 500) / 1000) } else { n.to_string() }
+}
+fn model_meta(m: &serde_json::Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(c) = m.get("context_window").and_then(|v| v.as_u64()) { parts.push(format!("{} ctx", compact_context(c))); }
+    if m.get("vision").and_then(|v| v.as_bool()).unwrap_or(false) { parts.push("vision".into()); }
+    if m.get("reasoning_effort_configurable").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let efforts = m.get("reasoning_efforts").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        if efforts > 0 { parts.push(format!("{efforts} effort levels")); }
+    }
+    if parts.is_empty() { m.get("provider").and_then(|v| v.as_str()).unwrap_or("").to_string() } else { parts.join(" · ") }
+}
+fn harness_auth_parts(h: &Value) -> (bool, String, String, String) {
+    let installed = h.get("installed").and_then(|v| v.as_bool()).unwrap_or(false);
+    let auth = h.get("auth");
+    let signed_in = auth.and_then(|a| a.get("signed_in")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let status = auth.and_then(|a| a.get("status")).and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+    let account = auth.and_then(|a| a.get("email")).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+        .or_else(|| auth.and_then(|a| a.get("account")).and_then(|v| v.as_str()))
+        .unwrap_or("").to_string();
+    let label = if signed_in {
+        if account.is_empty() { "Signed in".to_string() } else { format!("Signed in · {account}") }
+    } else if installed { "Signed out".to_string() } else { "Not installed".to_string() };
+    (signed_in, status, account, label)
+}
+fn harness_row(h: &serde_json::Value, active: bool, flow_active: bool) -> HarnessRow {
+    let id = h.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let name = h.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+    let auth = h.get("auth");
+    let signed_in = auth.and_then(|a| a.get("signed_in")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let email = auth.and_then(|a| a.get("email")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
+    let account = email.or_else(|| auth.and_then(|a| a.get("account")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())).unwrap_or_default();
+    let auth_status = auth.and_then(|a| a.get("status")).and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+    let description = h.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    HarnessRow {
+        id: id.into(),
+        name: name.into(),
+        installed: h.get("installed").and_then(|v| v.as_bool()).unwrap_or(false),
+        version: h.get("version").and_then(|v| v.as_str()).unwrap_or("").into(),
+        latest: h.get("latest_version").and_then(|v| v.as_str()).unwrap_or("").into(),
+        update: h.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false),
+        source: h.get("source").and_then(|v| v.as_str()).unwrap_or("").into(),
+        active,
+        installable: h.get("installable").and_then(|v| v.as_bool()).unwrap_or(false),
+        brand: brand_color(id),
+        initial: name.chars().find(|c| c.is_alphabetic()).map(|c| c.to_uppercase().collect::<String>()).unwrap_or_else(|| "?".into()).into(),
+        icon: harness_icon(id).into(),
+        signed_in,
+        auth_status: auth_status.into(),
+        account: account.into(),
+        description: description.into(),
+        flow_active,
+    }
+}
+fn model_row(m: &serde_json::Value, favorite: bool) -> ModelRow {
+    let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let label = if name.trim().is_empty() || name == id { pretty_model(id) } else { name.to_string() };
+    let effort_count = m.get("reasoning_efforts").and_then(|v| v.as_array()).map(|a| a.len() as i32).unwrap_or(0);
+    ModelRow {
+        id: id.into(),
+        harness: m.get("harness_id").and_then(|v| v.as_str()).unwrap_or("").into(),
+        source: m.get("source").and_then(|v| v.as_str()).unwrap_or("").into(),
+        is_free: m.get("is_free").and_then(|v| v.as_bool()).unwrap_or(false),
+        label: label.into(),
+        meta: model_meta(m).into(),
+        effort_count,
+        vision: m.get("vision").and_then(|v| v.as_bool()).unwrap_or(false),
+        is_default: m.get("is_default").and_then(|v| v.as_bool()).unwrap_or(false),
+        favorite,
+        description: m.get("description").and_then(|v| v.as_str()).unwrap_or("").into(),
+    }
+}
+fn auth_method_rows(auth: &serde_json::Value) -> Vec<AuthMethodRow> {
+    auth.get("methods").and_then(|v| v.as_array()).cloned().unwrap_or_default().iter().map(|m| {
+        let kind = m.get("kind").and_then(|v| v.as_str()).unwrap_or("browser");
+        AuthMethodRow {
+            id: m.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
+            label: m.get("label").and_then(|v| v.as_str()).unwrap_or("").into(),
+            description: m.get("description").and_then(|v| v.as_str()).unwrap_or("").into(),
+            kind: kind.into(),
+            icon: auth_method_icon(kind).into(),
+            requires_key: m.get("requires_key").and_then(|v| v.as_bool()).unwrap_or(false),
+            target_required: m.get("target_required").and_then(|v| v.as_bool()).unwrap_or(false),
+            default_target: m.get("default_target").and_then(|v| v.as_str()).unwrap_or("").into(),
+            key_env: m.get("key_env").and_then(|v| v.as_str()).unwrap_or("").into(),
+        }
+    }).collect()
+}
+fn auth_account_label(auth: &serde_json::Value, installed: bool) -> String {
+    let signed_in = auth.get("signed_in").and_then(|v| v.as_bool()).unwrap_or(false);
+    if signed_in {
+        let email = auth.get("email").and_then(|v| v.as_str()).unwrap_or("");
+        let account = auth.get("account").and_then(|v| v.as_str()).unwrap_or("");
+        let who = if !email.is_empty() { email } else { account };
+        if who.is_empty() { "Signed in".into() } else { format!("Signed in · {who}") }
+    } else if installed {
+        let hint = auth.get("api_key_hint").and_then(|v| v.as_str()).unwrap_or("");
+        if !hint.is_empty() { format!("Key saved {hint}") } else { "Signed out".into() }
+    } else { "Not installed".into() }
+}
+/// Shared UI state between Slint callbacks (UI thread) and the background poll thread.
+fn fav_key(harness: &str, id: &str) -> String { format!("{harness}::{id}") }
+/// Effective effort levels for the selected model (empty = model exposes none).
+fn efforts_for_model(model: Option<&Value>) -> (Vec<String>, bool, String) {
+    let efforts: Vec<String> = model.and_then(|m| m.get("reasoning_efforts")).and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+    let cfg = model.and_then(|m| m.get("reasoning_effort_configurable")).and_then(|v| v.as_bool())
+        .unwrap_or_else(|| efforts.len() > 1);
+    let default_eff = model.and_then(|m| m.get("default_reasoning_effort")).and_then(|v| v.as_str()).unwrap_or("medium").to_string();
+    if efforts.is_empty() {
+        if model.is_none() || cfg { (vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()], true, default_eff) }
+        else { (Vec::new(), false, default_eff) }
+    } else {
+        let configurable = cfg && model.and_then(|m| m.get("reasoning_efforts")).and_then(|v| v.as_array()).map(|a| a.len() > 1).unwrap_or(true);
+        (efforts, configurable, default_eff)
+    }
+}
+#[derive(Default)]
+struct UiShared {
+    auth_open: bool,
+    auth_harness: String,
+    agent_panel_open: bool,
+    profile_dirty: bool,
+    file_dirty: bool,
+    last_selected: String,
+    ov_harness: String,
+    ov_model: String,
+    ov_effort: String,
+}
+fn favorites_file() -> std::path::PathBuf { ob_core::data_dir().join("model-favorites.json") }
+fn load_favorites() -> HashSet<String> {
+    std::fs::read_to_string(favorites_file()).ok()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .map(|v| v.into_iter().collect()).unwrap_or_default()
+}
+fn save_favorites(set: &HashSet<String>) {
+    let _ = std::fs::create_dir_all(ob_core::data_dir());
+    let mut v: Vec<String> = set.iter().cloned().collect();
+    v.sort();
+    if let Some(parent) = favorites_file().parent() {
+        let tmp = parent.join("model-favorites.json.tmp");
+        if std::fs::write(&tmp, serde_json::to_vec_pretty(&v).unwrap_or_default()).is_ok() { let _ = std::fs::rename(&tmp, favorites_file()); }
+    }
+}
+async fn resolve_selected_agent(client: &Client) -> String {
+    let sel = std::fs::read_to_string(ob_core::data_dir().join("selected-agent.txt"))
+        .map(|s| s.trim().to_string()).unwrap_or_default();
+    if !sel.is_empty() { return sel; }
+    let agents = client.get("/api/agents").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    agents.first().and_then(|a| a.get("id")).and_then(|i| i.as_str()).unwrap_or("").to_string()
+}
+fn spawn_client<F, Fut>(f: F)
+where
+    F: FnOnce(Client) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    std::thread::spawn(move || {
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            let client = current_client();
+            rt.block_on(f(client));
+        }
+    });
+}
 fn truncate_chars(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
@@ -54,6 +262,13 @@ fn flash_status(ui_w: &slint::Weak<MainWindow>, msg: String) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(u) = ui_c.upgrade() { u.set_status_line(msg.into()); }
     });
+}
+fn show_auth_error(ui_w: &slint::Weak<MainWindow>, msg: String) {
+    let ui_c = ui_w.clone(); let m = msg.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(u) = ui_c.upgrade() { u.set_auth_local_error(m.into()); }
+    });
+    flash_status(ui_w, msg);
 }
 
 const CS: f64 = 40.0; // bot radius px in 120px box (body ≈67% like bloub viewBox)
@@ -600,6 +815,9 @@ impl Client {
     async fn post(&self, path: &str, body: Value) -> Option<Value> {
         self.http.post(format!("{}{path}", self.base)).bearer_auth(&self.token).json(&body).send().await.ok()?.json().await.ok()
     }
+    async fn put(&self, path: &str, body: Value) -> Option<Value> {
+        self.http.put(format!("{}{path}", self.base)).bearer_auth(&self.token).json(&body).send().await.ok()?.json().await.ok()
+    }
     async fn post_raw_auth(&self, path: &str, body: Value) -> Option<Vec<u8>> {
         let resp = self.http.post(format!("{}{path}", self.base)).bearer_auth(&self.token).json(&body).send().await.ok()?;
         if !resp.status().is_success() { return None; }
@@ -868,6 +1086,9 @@ fn main() {
     }
 
     // runtime + polling on background tokio thread, results via slint invoke_from_event_loop
+    let shared = Arc::new(std::sync::Mutex::new(UiShared::default()));
+    let favorites = Arc::new(std::sync::Mutex::new(load_favorites()));
+    let wake = Arc::new(tokio::sync::Notify::new());
     let ui_w = ui.as_weak();
     let notch_w = notch.as_weak();
     let bot_poll = bot.clone();
@@ -875,6 +1096,9 @@ fn main() {
     let notch_state_poll = notch_state.clone();
     let dock_state_poll = dock_state.clone();
     let dock_w = dock.as_weak();
+    let shared_poll = shared.clone();
+    let favorites_poll = favorites.clone();
+    let wake_poll = wake.clone();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio rt");
         rt.block_on(async move {
@@ -900,9 +1124,14 @@ fn main() {
             let mut last_msg_key = String::new();
             let mut scroll_seq: i32 = 0;
             let mut last_spoken_id: Option<String> = None;
+            let mut last_auth_qr_url = String::new();
+            let mut auth_qr_cached: (String, i32, i32) = (String::new(), 0, 0);
             if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG start base={} toklen={}", client.base, client.token.len()); }
             loop {
-                tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(900)) => {},
+                    _ = wake_poll.notified() => {},
+                }
                 tick += 1;
                 if let Ok(sel_url) = std::fs::read_to_string(ob_core::data_dir().join("selected-base.txt")) {
                     let sel_url = sel_url.trim().to_string();
@@ -941,6 +1170,20 @@ fn main() {
                 }
                 let sel = selected.clone().unwrap_or_default();
                 let sel_agent = agents_v.iter().find(|a| a.get("id").and_then(|i| i.as_str()) == Some(sel.as_str())).cloned();
+                if !sel.is_empty() {
+                    let f = ob_core::data_dir().join("selected-agent.txt");
+                    let cur = std::fs::read_to_string(&f).map(|s| s.trim().to_string()).unwrap_or_default();
+                    if cur != sel { let _ = std::fs::create_dir_all(ob_core::data_dir()); let _ = std::fs::write(&f, &sel); }
+                }
+                {
+                    let mut sh = shared_poll.lock().unwrap();
+                    if sh.last_selected != sel {
+                        sh.last_selected = sel.clone();
+                        sh.profile_dirty = false;
+                        sh.file_dirty = false;
+                        sh.ov_harness.clear(); sh.ov_model.clear(); sh.ov_effort.clear();
+                    }
+                }
 
                 let harnesses_v = client.get("/api/harnesses").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
                 let harness_of = sel_agent.as_ref().and_then(|a| a.get("harness")).and_then(|h| h.as_str()).unwrap_or("opencode").to_string();
@@ -952,6 +1195,41 @@ fn main() {
                 let stt_models_v = client.get("/api/stt/models").await.unwrap_or(json!({}));
                 let tts_engines_v = client.get("/api/tts/engines").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
                 let settings_v = client.get("/api/settings").await.unwrap_or(json!({}));
+                let flows_v = client.get("/api/auth/flows").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                let flows_active: HashSet<String> = flows_v.iter()
+                    .filter(|f| f.get("active").and_then(|v| v.as_bool()).unwrap_or(false))
+                    .filter_map(|f| f.get("harness_id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                    .collect();
+                let (auth_open, auth_harness_now, panel_open_now, profile_dirty_now, file_dirty_now) = {
+                    let sh = shared_poll.lock().unwrap();
+                    (sh.auth_open, sh.auth_harness.clone(), sh.agent_panel_open, sh.profile_dirty, sh.file_dirty)
+                };
+                let auth_detail_v: Option<Value> = if auth_open && !auth_harness_now.is_empty() {
+                    client.get(&format!("/api/harnesses/{auth_harness_now}/auth")).await
+                } else { None };
+                let flow_url_now = auth_detail_v.as_ref().and_then(|d| d.get("flow")).and_then(|f| {
+                    f.get("verification_url_complete").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                        .or_else(|| f.get("verification_url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
+                });
+                if let Some(url) = flow_url_now {
+                    if last_auth_qr_url != url { last_auth_qr_url = url.to_string(); auth_qr_cached = qr_render(url); }
+                } else if !last_auth_qr_url.is_empty() { last_auth_qr_url.clear(); auth_qr_cached = (String::new(), 0, 0); }
+                let auth_qr_c = auth_qr_cached.clone();
+                let instr_file_v: Option<Value> = if panel_open_now && !sel.is_empty() && !file_dirty_now {
+                    client.get(&format!("/api/agents/{sel}/instructions-file")).await
+                } else { None };
+                let fav_set = favorites_poll.lock().unwrap().clone();
+
+                // Selected model metadata for the unified model+effort trigger / picker.
+                let sel_model_early = sel_agent.as_ref().and_then(|a| a.get("model")).and_then(|m| m.as_str()).unwrap_or("").to_string();
+                let sel_effort_early = sel_agent.as_ref().and_then(|a| a.get("reasoning_effort")).and_then(|m| m.as_str()).filter(|s| !s.is_empty()).unwrap_or("medium").to_string();
+                let chosen_model: Option<&Value> = models_v.iter().find(|m| !sel_model_early.is_empty() && m.get("id").and_then(|v| v.as_str()) == Some(sel_model_early.as_str()))
+                    .or_else(|| models_v.iter().find(|m| m.get("is_default").and_then(|v| v.as_bool()).unwrap_or(false)))
+                    .or_else(|| models_v.first());
+                let (model_efforts_v, efforts_configurable, model_default_effort) = efforts_for_model(chosen_model);
+                let sel_model_meta = chosen_model.map(model_meta).unwrap_or_default();
+                let chosen_model_is_default = chosen_model.and_then(|m| m.get("is_default").and_then(|v| v.as_bool())).unwrap_or(false);
+                let selected_model_display_name: Option<String> = chosen_model.and_then(|m| m.get("name")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
 
                 let mood_name = derive_mood(&messages_v);
                 // Settings → Notifications → Task replies gates the "responded" flash.
@@ -1091,6 +1369,7 @@ fn main() {
                 if should_scroll { last_msg_key = msg_key; scroll_seq += 1; }
                 let scroll_seq_c = scroll_seq;
                 let ui_c = ui_w.clone(); let notch_c = notch_w.clone(); let bot_c = bot_poll.clone(); let notch_state_c = notch_state_poll.clone(); let dock_c = dock_w.clone();
+                let shared_ui = shared_poll.clone();
                 if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG tick={tick} invoking ui"); }
                 let _ = slint::invoke_from_event_loop(move || {
                     if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG invoke entered ui={} notch={}", ui_c.upgrade().is_some(), notch_c.upgrade().is_some()); }
@@ -1139,18 +1418,13 @@ fn main() {
                             modified: f.get("modified").and_then(|v| v.as_str()).unwrap_or("").into(),
                         }).collect::<Vec<_>>())));
                         ui.set_voice_replies(voice_on);
-                        ui.set_harnesses(slint::ModelRc::new(slint::VecModel::from(harnesses_rc.iter().map(|h| HarnessRow {
-                            id: h.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            name: h.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            installed: h.get("installed").and_then(|v| v.as_bool()).unwrap_or(false),
-                            version: h.get("version").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            latest: h.get("latest_version").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            update: h.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false),
-                            source: h.get("source").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            active: h.get("id").and_then(|v| v.as_str()) == Some(sel_harness_c.as_str()),
-                            installable: h.get("installable").and_then(|v| v.as_bool()).unwrap_or(false),
-                            brand: brand_color(h.get("id").and_then(|v| v.as_str()).unwrap_or("")),
-                            initial: { let n = h.get("name").and_then(|v| v.as_str()).unwrap_or("?"); n.chars().find(|c| c.is_alphabetic()).map(|c| c.to_uppercase().collect::<String>()).unwrap_or_else(|| "?".into()) }.into(),
+                        let flow_of = |h: &Value| -> bool {
+                            let id = h.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            flows_active.contains(id)
+                        };
+                        ui.set_harnesses(slint::ModelRc::new(slint::VecModel::from(harnesses_rc.iter().map(|h| {
+                            let active = h.get("id").and_then(|v| v.as_str()) == Some(sel_harness_c.as_str());
+                            harness_row(h, active, flow_of(h))
                         }).collect::<Vec<_>>())));
                         ui.set_harness_ids(slint::ModelRc::new(slint::VecModel::from(harnesses_rc.iter()
                             .map(|h| slint::SharedString::from(h.get("id").and_then(|v| v.as_str()).unwrap_or(""))).collect::<Vec<_>>())));
@@ -1168,44 +1442,153 @@ fn main() {
                                 }
                             }
                         }
-                        ui.set_providers_connected(slint::ModelRc::new(slint::VecModel::from(harnesses_rc.iter().filter(|h| h.get("installed").and_then(|v| v.as_bool()).unwrap_or(false)).map(|h| HarnessRow {
-                            id: h.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            name: h.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            installed: h.get("installed").and_then(|v| v.as_bool()).unwrap_or(false),
-                            version: h.get("version").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            latest: h.get("latest_version").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            update: h.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false),
-                            source: h.get("source").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            active: h.get("id").and_then(|v| v.as_str()) == Some(sel_harness_c.as_str()),
-                            installable: h.get("installable").and_then(|v| v.as_bool()).unwrap_or(false),
-                            brand: brand_color(h.get("id").and_then(|v| v.as_str()).unwrap_or("")),
-                            initial: { let n = h.get("name").and_then(|v| v.as_str()).unwrap_or("?"); n.chars().find(|c| c.is_alphabetic()).map(|c| c.to_uppercase().collect::<String>()).unwrap_or_else(|| "?".into()) }.into(),
-                        }).collect::<Vec<_>>())));
-                        ui.set_providers_other(slint::ModelRc::new(slint::VecModel::from(harnesses_rc.iter().filter(|h| !h.get("installed").and_then(|v| v.as_bool()).unwrap_or(false)).map(|h| HarnessRow {
-                            id: h.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            name: h.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            installed: h.get("installed").and_then(|v| v.as_bool()).unwrap_or(false),
-                            version: h.get("version").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            latest: h.get("latest_version").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            update: h.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false),
-                            source: h.get("source").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            active: h.get("id").and_then(|v| v.as_str()) == Some(sel_harness_c.as_str()),
-                            installable: h.get("installable").and_then(|v| v.as_bool()).unwrap_or(false),
-                            brand: brand_color(h.get("id").and_then(|v| v.as_str()).unwrap_or("")),
-                            initial: { let n = h.get("name").and_then(|v| v.as_str()).unwrap_or("?"); n.chars().find(|c| c.is_alphabetic()).map(|c| c.to_uppercase().collect::<String>()).unwrap_or_else(|| "?".into()) }.into(),
-                        }).collect::<Vec<_>>())));
+                        let pq = ui.get_providers_query().to_lowercase();
+                        let provider_match = |h: &Value| -> bool {
+                            if pq.is_empty() { return true; }
+                            let id = h.get("id").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                            let name = h.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                            let desc = h.get("description").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                            name.contains(&pq) || id.contains(&pq) || desc.contains(&pq)
+                        };
+                        let provider_rows = |installed: bool| -> Vec<HarnessRow> {
+                            harnesses_rc.iter().filter(|h| h.get("installed").and_then(|v| v.as_bool()).unwrap_or(false) == installed && provider_match(h)).map(|h| {
+                                let active = h.get("id").and_then(|v| v.as_str()) == Some(sel_harness_c.as_str());
+                                harness_row(h, active, flow_of(h))
+                            }).collect()
+                        };
+                        ui.set_providers_connected(slint::ModelRc::new(slint::VecModel::from(provider_rows(true))));
+                        ui.set_providers_other(slint::ModelRc::new(slint::VecModel::from(provider_rows(false))));
                         let model_q = ui.get_model_query().to_lowercase();
-                        ui.set_models(slint::ModelRc::new(slint::VecModel::from(models_rc.iter().filter(|m| {
+                        let fav_only = ui.get_favorites_only();
+                        let mut model_rows: Vec<ModelRow> = models_rc.iter().filter(|m| {
+                            let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            let harness = m.get("harness_id").and_then(|v| v.as_str()).unwrap_or("");
+                            let fav = fav_set.contains(&fav_key(harness, id));
+                            if fav_only && !fav { return false; }
                             model_q.is_empty()
-                                || m.get("id").and_then(|v| v.as_str()).unwrap_or("").to_lowercase().contains(&model_q)
-                                || pretty_model(m.get("id").and_then(|v| v.as_str()).unwrap_or("")).to_lowercase().contains(&model_q)
-                        }).map(|m| ModelRow {
-                            id: m.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            harness: m.get("harness_id").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            source: m.get("source").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            is_free: m.get("is_free").and_then(|v| v.as_bool()).unwrap_or(false),
-                            label: pretty_model(m.get("id").and_then(|v| v.as_str()).unwrap_or("")).into(),
-                        }).collect::<Vec<_>>())));
+                                || id.to_lowercase().contains(&model_q)
+                                || m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase().contains(&model_q)
+                                || pretty_model(id).to_lowercase().contains(&model_q)
+                        }).map(|m| {
+                            let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            let harness = m.get("harness_id").and_then(|v| v.as_str()).unwrap_or("");
+                            model_row(m, fav_set.contains(&fav_key(harness, id)))
+                        }).collect();
+                        // T3 Code-style: favorites float to the top of the provider tab
+                        model_rows.sort_by_key(|r| (!r.favorite, r.label.to_lowercase()));
+                        ui.set_models(slint::ModelRc::new(slint::VecModel::from(model_rows)));
+                        // Selected provider + model metadata for the unified composer trigger / picker
+                        let sel_harness_json = harnesses_rc.iter().find(|h| h.get("id").and_then(|v| v.as_str()) == Some(sel_harness_c.as_str()));
+                        let sel_harness_name_s = sel_harness_json.and_then(|h| h.get("name")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        ui.set_selected_harness_name(sel_harness_name_s.clone().into());
+                        if let Some(h) = sel_harness_json {
+                            let hver = h.get("version").and_then(|v| v.as_str()).unwrap_or("");
+                            let hsrc = h.get("source").and_then(|v| v.as_str()).unwrap_or("");
+                            ui.set_harness_ver_line((if hver.is_empty() { hsrc.to_string() } else if hsrc.is_empty() { hver.to_string() } else if hsrc == "system" { format!("{} ({} CLI)", hver, h.get("name").and_then(|v| v.as_str()).unwrap_or("")) } else { format!("{hver} · {hsrc}") }).into());
+                        }
+                        ui.set_selected_harness_icon(harness_icon(&sel_harness_c).into());
+                        ui.set_selected_harness_brand(brand_color(&sel_harness_c));
+                        let (sel_signed_in, _sel_status, sel_auth_account, sel_auth_label) = sel_harness_json.map(harness_auth_parts).unwrap_or((false, "unknown".into(), String::new(), "Not installed".into()));
+                        ui.set_selected_harness_signed_in(sel_signed_in);
+                        ui.set_selected_harness_auth_label(sel_auth_label.into());
+                        ui.set_selected_harness_auth_detail(sel_auth_account.into());
+                        ui.set_selected_effort(sel_effort_early.clone().into());
+                        ui.set_selected_model_meta(sel_model_meta.clone().into());
+                        ui.set_model_efforts(slint::ModelRc::new(slint::VecModel::from(model_efforts_v.iter().map(|e| slint::SharedString::from(e.clone())).collect::<Vec<_>>())));
+                        ui.set_model_efforts_configurable(efforts_configurable);
+                        let _ = model_default_effort;
+
+                        // Agent profile drawer (description, instructions, workspace file)
+                        if let Some(a) = sel_agent.as_ref() {
+                            let (pd, fd) = { let sh = shared_ui.lock().unwrap(); (sh.profile_dirty, sh.file_dirty) };
+                            if !pd {
+                                ui.set_agent_edit_name(a.get("name").and_then(|v| v.as_str()).unwrap_or("").into());
+                                ui.set_agent_edit_instructions(a.get("instructions").and_then(|v| v.as_str()).unwrap_or("").into());
+                                ui.set_agent_edit_dirty(false);
+                            }
+                            ui.set_agent_edit_harness_name(sel_harness_name_s.clone().into());
+                            ui.set_agent_edit_model(sel_model_c.clone().into());
+                            ui.set_agent_edit_effort(sel_effort_early.clone().into());
+                            ui.set_agent_edit_workspace(a.get("workspace").and_then(|v| v.as_str()).unwrap_or("").into());
+                            if !fd {
+                                if let Some(f) = instr_file_v.as_ref() {
+                                    let exists = f.get("exists").and_then(|v| v.as_bool()).unwrap_or(false);
+                                    let text = f.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    ui.set_instructions_file_name(f.get("file_name").and_then(|v| v.as_str()).unwrap_or("AGENTS.md").into());
+                                    ui.set_instructions_file_exists(exists);
+                                    ui.set_instructions_file_limit(f.get("limit").and_then(|v| v.as_i64()).unwrap_or(32000) as i32);
+                                    ui.set_instructions_file_text(text.clone().into());
+                                    ui.set_instructions_file_original(text.into());
+                                    ui.set_instructions_file_dirty(false);
+                                    ui.set_instructions_file_error("".into());
+                                }
+                            }
+                        }
+
+                        // Auth dialog state
+                        if let Some(detail) = auth_detail_v.as_ref() {
+                            let (guard_open, guard_harness) = { let sh = shared_ui.lock().unwrap(); (sh.auth_open, sh.auth_harness.clone()) };
+                            if guard_open && auth_harness_now == guard_harness {
+                                let auth = detail.get("auth").cloned().unwrap_or_else(|| json!({}));
+                                let hid = auth_harness_now.as_str();
+                                let hjson = harnesses_rc.iter().find(|h| h.get("id").and_then(|v| v.as_str()) == Some(hid));
+                                ui.set_auth_harness_name(hjson.and_then(|h| h.get("name")).and_then(|v| v.as_str()).unwrap_or(hid).into());
+                                ui.set_auth_harness_icon(harness_icon(hid).into());
+                                ui.set_auth_harness_brand(brand_color(hid));
+                                ui.set_auth_installed(hjson.and_then(|h| h.get("installed")).and_then(|v| v.as_bool()).unwrap_or(false));
+                                let (h_signed, h_status, h_account, _) = hjson.map(harness_auth_parts).unwrap_or((false, "unknown".into(), String::new(), "Not installed".into()));
+                                ui.set_auth_signed_in(auth.get("signed_in").and_then(|v| v.as_bool()).unwrap_or(h_signed));
+                                ui.set_auth_status(auth.get("status").and_then(|v| v.as_str()).unwrap_or(&h_status).into());
+                                let acc = auth.get("email").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                                    .or_else(|| auth.get("account").and_then(|v| v.as_str()))
+                                    .unwrap_or(&h_account);
+                                ui.set_auth_account(acc.into());
+                                ui.set_auth_kind(auth.get("kind").and_then(|v| v.as_str()).unwrap_or("").into());
+                                ui.set_auth_hint(auth.get("sign_in_hint").and_then(|v| v.as_str()).unwrap_or("").into());
+                                ui.set_auth_key_hint(auth.get("api_key_hint").and_then(|v| v.as_str()).unwrap_or("").into());
+                                ui.set_auth_key_saved(auth.get("api_key_saved").and_then(|v| v.as_bool()).unwrap_or(false));
+                                let provs: Vec<&str> = auth.get("providers").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|s| s.as_str()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+                                ui.set_auth_providers(provs.join(", ").into());
+                                let methods = auth_method_rows(&auth);
+                                let method_ids: Vec<String> = methods.iter().map(|m| m.id.to_string()).collect();
+                                let cur_sel = ui.get_auth_method_selected().to_string();
+                                if cur_sel.is_empty() || !method_ids.contains(&cur_sel) {
+                                    let default_id = methods.iter().find(|m| m.kind.as_str() != "api_key" && m.kind.as_str() != "external")
+                                        .or_else(|| methods.first()).map(|m| m.id.to_string()).unwrap_or_default();
+                                    ui.set_auth_method_selected(default_id.clone().into());
+                                    if ui.get_auth_provider_text().is_empty() {
+                                        let dt = methods.iter().find(|m| m.id.as_str() == default_id.as_str()).map(|m| m.default_target.to_string()).unwrap_or_default();
+                                        ui.set_auth_provider_text(dt.into());
+                                    }
+                                }
+                                ui.set_auth_methods(slint::ModelRc::new(slint::VecModel::from(methods)));
+                                let flow = detail.get("flow").cloned().unwrap_or(Value::Null);
+                                let phase = flow.get("phase").and_then(|v| v.as_str()).unwrap_or("");
+                                let active = flow.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+                                let kind = flow.get("flow").and_then(|v| v.as_str()).unwrap_or("");
+                                let show = flow.is_object() && phase != "cancelled" && (active || phase == "failed");
+                                let url = flow.get("verification_url_complete").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                                    .or_else(|| flow.get("verification_url").and_then(|v| v.as_str())).unwrap_or("");
+                                let needs_input = active && (phase == "awaiting_input" || phase == "awaiting_key" || kind == "paste" || kind == "code");
+                                ui.set_auth_flow_active(active);
+                                ui.set_auth_flow_show(show);
+                                ui.set_auth_flow_id(flow.get("id").and_then(|v| v.as_str()).unwrap_or("").into());
+                                ui.set_auth_flow_phase(phase.into());
+                                ui.set_auth_flow_kind(kind.into());
+                                ui.set_auth_flow_url(url.into());
+                                ui.set_auth_flow_code(flow.get("user_code").and_then(|v| v.as_str()).unwrap_or("").into());
+                                ui.set_auth_flow_instructions(flow.get("instructions").and_then(|v| v.as_str()).unwrap_or("").into());
+                                ui.set_auth_flow_message(flow.get("message").and_then(|v| v.as_str()).unwrap_or("").into());
+                                ui.set_auth_flow_error(flow.get("error").and_then(|v| v.as_str()).unwrap_or("").into());
+                                ui.set_auth_flow_tail(flow.get("output_tail").and_then(|v| v.as_str()).unwrap_or("").into());
+                                ui.set_auth_flow_needs_input(needs_input);
+                                let qr = if !url.is_empty() { &auth_qr_c } else { &(String::new(), 0, 0) };
+                                ui.set_auth_qr_path(qr.0.clone().into());
+                                ui.set_auth_qr_w(qr.1);
+                                ui.set_auth_qr_h(qr.2);
+                                ui.set_auth_busy(active);
+                            }
+                        }
                         let chat_dark = luminance(&color) > 0.55;
                         let mut seps: Vec<String> = Vec::with_capacity(messages_rc.len());
                         {
@@ -1239,13 +1622,9 @@ fn main() {
                         ui.set_daemon_ok(daemon_ok);
                         ui.set_selected_harness(sel_harness_c.clone().into());
                         ui.set_selected_model(sel_model_c.clone().into());
-                        ui.set_selected_model_label((if sel_model_c.is_empty() { if sel_harness_c.is_empty() { "Default model".to_string() } else { format!("{} default", sel_harness_c) } } else { pretty_model(&sel_model_c) }).into());
-                        if let Some(h) = harnesses_rc.iter().find(|h| h.get("id").and_then(|v| v.as_str()) == Some(sel_harness_c.as_str())) {
-                            ui.set_selected_harness_name(h.get("name").and_then(|v| v.as_str()).unwrap_or("").into());
-                            let hver = h.get("version").and_then(|v| v.as_str()).unwrap_or("");
-                            let hsrc = h.get("source").and_then(|v| v.as_str()).unwrap_or("");
-                            ui.set_harness_ver_line((if hver.is_empty() { hsrc.to_string() } else if hsrc.is_empty() { hver.to_string() } else if hsrc == "system" { format!("{} ({} CLI)", hver, h.get("name").and_then(|v| v.as_str()).unwrap_or("")) } else { format!("{hver} · {hsrc}") }).into());
-                        }
+                        ui.set_selected_model_label((if sel_model_c.is_empty() {
+                            selected_model_display_name.clone().unwrap_or_else(|| format!("{} default", sel_harness_name_s))
+                        } else if let Some(n) = selected_model_display_name.clone() { n } else { pretty_model(&sel_model_c) }).into());
                         if should_scroll { ui.set_scroll_signal(scroll_seq_c); }
                         if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG invoke setting agents={} sel={} selname={}", agents_rc.len(), sel, sel_name); }
                         ui.set_selected_agent_name(sel_name.clone().into());
@@ -1387,6 +1766,7 @@ fn main() {
                             if !ui.get_default_model_dirty() {
                                 ui.set_default_model_text(settings_rc.get("default_model").and_then(|v| v.as_str()).unwrap_or("").into());
                             }
+                            ui.set_default_reasoning_effort(settings_rc.get("default_reasoning_effort").and_then(|v| v.as_str()).unwrap_or("medium").into());
                             let def_h = settings_rc.get("default_harness").and_then(|v| v.as_str()).unwrap_or("opencode");
                             ui.set_default_harness_index(harnesses_rc.iter().position(|h| h.get("id").and_then(|v| v.as_str()) == Some(def_h)).map(|i| i as i32).unwrap_or(0));
                             ui.set_data_dir(ob_core::data_dir().display().to_string().into());
@@ -1522,30 +1902,49 @@ fn main() {
     // send_message etc. spawn their own short tokio-free HTTP via ureq-like blocking reqwest? Use blocking thread + slint weak.
     {
         let ui_w = ui.as_weak();
+        let shared_c = shared.clone();
+        let wake_c = wake.clone();
         ui.on_agent_selected(move |id| {
-            // selection handled by poll loop's `selected` — v1: store to file the poll reads
+            let _ = std::fs::create_dir_all(ob_core::data_dir());
             let _ = std::fs::write(ob_core::data_dir().join("selected-agent.txt"), id.as_str());
+            {
+                let mut sh = shared_c.lock().unwrap();
+                sh.profile_dirty = false;
+                sh.file_dirty = false;
+                sh.ov_harness.clear(); sh.ov_model.clear(); sh.ov_effort.clear();
+            }
+            wake_c.notify_one();
             let _ = ui_w.upgrade();
         });
     }
     {
         let ui_w = ui.as_weak();
+        let shared_c = shared.clone();
+        let wake_c = wake.clone();
         ui.on_send_message(move |text| {
             let text = text.to_string();
             let ui_c = ui_w.clone();
+            let shared_s = shared_c.clone();
+            let wake_s = wake_c.clone();
+            let (ov_harness, ov_model, ov_effort) = {
+                let sh = shared_s.lock().unwrap();
+                (sh.ov_harness.clone(), sh.ov_model.clone(), sh.ov_effort.clone())
+            };
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
                 if let Ok(rt) = rt {
                     rt.block_on(async move {
                         let client = current_client();
-                        let sel = std::fs::read_to_string(ob_core::data_dir().join("selected-agent.txt")).unwrap_or_default();
-                        let sel = sel.trim();
-                        let agents = client.get("/api/agents").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
-                        let target = if agents.iter().any(|a| a.get("id").and_then(|i| i.as_str()) == Some(sel)) { sel.to_string() }
-                            else { agents.first().and_then(|a| a.get("id")).and_then(|i| i.as_str()).unwrap_or("").to_string() };
+                        let target = resolve_selected_agent(&client).await;
                         if !target.is_empty() && !text.is_empty() {
-                            let _ = client.post(&format!("/api/agents/{target}/messages"), json!({"text": text})).await;
+                            let mut body = json!({"text": text});
+                            if !ov_harness.is_empty() { body["harness"] = json!(ov_harness); }
+                            if !ov_model.is_empty() { body["model"] = json!(ov_model); }
+                            if !ov_effort.is_empty() { body["reasoning_effort"] = json!(ov_effort); }
+                            let _ = client.post(&format!("/api/agents/{target}/messages"), body).await;
                         }
+                        { let mut sh = shared_s.lock().unwrap(); sh.ov_harness.clear(); sh.ov_model.clear(); sh.ov_effort.clear(); }
+                        wake_s.notify_one();
                         let _ = ui_c.upgrade();
                     });
                 }
@@ -1685,25 +2084,25 @@ fn main() {
             spawn_action(&ui_w, "/api/settings", Some(json!({"bot_style": s.to_string()})), "Bot style");
         });
     }
-    // appearance pickers → PUT selected agent
-    let spawn_put = |field: &'static str, value: String| {
-        std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
-            if let Ok(rt) = rt {
-                rt.block_on(async move {
-                    let client = current_client();
-                    let sel = std::fs::read_to_string(ob_core::data_dir().join("selected-agent.txt")).unwrap_or_default();
-                    let sel = sel.trim().to_string();
-                    let agents = client.get("/api/agents").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
-                    let target = if agents.iter().any(|a| a.get("id").and_then(|i| i.as_str()) == Some(sel.as_str())) { sel }
-                        else { agents.first().and_then(|a| a.get("id")).and_then(|i| i.as_str()).unwrap_or("").to_string() };
-                    if !target.is_empty() {
-                        let _ = client.http.put(format!("{}/api/agents/{target}", client.base))
-                            .bearer_auth(&client.token).json(&json!({field: value})).send().await;
-                    }
-                });
-            }
-        });
+    // appearance pickers / T3-style switching → PUT selected agent (+ wake poll)
+    let spawn_put = {
+        let wake_outer = wake.clone();
+        move |field: &'static str, value: String| {
+            let wake_c = wake_outer.clone();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                if let Ok(rt) = rt {
+                    rt.block_on(async move {
+                        let client = current_client();
+                        let target = resolve_selected_agent(&client).await;
+                        if !target.is_empty() {
+                            let _ = client.put(&format!("/api/agents/{target}"), json!({field: value})).await;
+                        }
+                        wake_c.notify_one();
+                    });
+                }
+            });
+        }
     };
     let sp_shape = spawn_put.clone();
     ui.on_shape_set(move |s| { sp_shape("avatar_shape", s.to_string()); });
@@ -1715,9 +2114,23 @@ fn main() {
     let sp_expr = spawn_put.clone();
     ui.on_expr_set(move |e| { sp_expr("avatar_expression", e.to_string()); });
     let sp_model = spawn_put.clone();
-    ui.on_set_agent_model(move |m| { sp_model("model", m.to_string()); });
+    let shared_model = shared.clone();
+    ui.on_set_agent_model(move |m| {
+        { shared_model.lock().unwrap().ov_model = m.to_string(); }
+        sp_model("model", m.to_string());
+    });
     let sp_harness = spawn_put.clone();
-    ui.on_set_agent_harness(move |h| { sp_harness("harness", h.to_string()); });
+    let shared_harness = shared.clone();
+    ui.on_set_agent_harness(move |h| {
+        { let mut sh = shared_harness.lock().unwrap(); sh.ov_harness = h.to_string(); sh.ov_model.clear(); }
+        sp_harness("harness", h.to_string());
+    });
+    let sp_effort = spawn_put.clone();
+    let shared_effort = shared.clone();
+    ui.on_set_agent_effort(move |e| {
+        { shared_effort.lock().unwrap().ov_effort = e.to_string(); }
+        sp_effort("reasoning_effort", e.to_string());
+    });
     // TTS test / per-message speak: voice passed directly (the old flow fired
     // an async settings POST raced by a re-GET, so it usually spoke the
     // PREVIOUS voice). Engine/voice fall back to the poll-synced UI props.
@@ -1832,12 +2245,13 @@ fn main() {
     }
     {
         let ui_w = ui.as_weak();
-        ui.on_create_agent(move |name, harness, model, instructions, color, shape| {
+        ui.on_create_agent(move |name, harness, model, instructions, color, shape, effort| {
             let ui_c = ui_w.clone();
             let name_s = if name.trim().is_empty() { "New agent".to_string() } else { name.to_string() };
             let harness_s = if harness.is_empty() { "opencode".to_string() } else { harness.to_string() };
             let model_s = model.to_string();
             let instr_s = instructions.to_string();
+            let effort_s = if effort.trim().is_empty() { "medium".to_string() } else { effort.to_string() };
             let color_hex = format!("#{:02x}{:02x}{:02x}", color.red(), color.green(), color.blue());
             let shape_s = shape.to_string();
             std::thread::spawn(move || {
@@ -1849,7 +2263,7 @@ fn main() {
                         let seeded = seeded_profile(&seed, None, Some(&color_hex));
                         let shape_final = if shape_s.is_empty() { seeded.shape.clone() } else { shape_s.clone() };
                         let a = json!({"id": "", "name": name_s, "instructions": instr_s, "harness": harness_s,
-                            "model": model_s, "reasoning_effort": "medium", "workspace": "", "avatar_seed": seed,
+                            "model": model_s, "reasoning_effort": effort_s, "workspace": "", "avatar_seed": seed,
                             "avatar_hue": null, "avatar_color": color_hex, "avatar_shape": shape_final,
                             "avatar_expression": seeded.expression, "created_at": 0, "archived": false});
                         match client.post("/api/agents", a).await {
@@ -2043,6 +2457,215 @@ fn main() {
                     });
                 }
             });
+        });
+    }
+
+    // ----- auth flow / agent profile / favorites callbacks -----
+    {
+        let ui_w = ui.as_weak(); let shared = shared.clone(); let wake = wake.clone();
+        ui.on_auth_open(move |harness| {
+            let hid = harness.to_string();
+            { let mut s = shared.lock().unwrap(); s.auth_open = true; s.auth_harness = hid.clone(); }
+            if let Some(u) = ui_w.upgrade() {
+                u.set_auth_dialog_open(true);
+                u.set_auth_method_selected("".into());
+                u.set_auth_provider_text("".into());
+                u.set_auth_key_text("".into());
+                u.set_auth_input_text("".into());
+                u.set_auth_local_error("".into());
+                u.set_auth_flow_show(false);
+            }
+            wake.notify_one();
+        });
+    }
+    {
+        let shared = shared.clone();
+        ui.on_auth_close(move || {
+            let mut s = shared.lock().unwrap();
+            s.auth_open = false; s.auth_harness.clear();
+        });
+    }
+    {
+        let ui_w = ui.as_weak(); let shared = shared.clone(); let wake = wake.clone();
+        ui.on_auth_start(move |harness, method, provider, key| {
+            let ui_c = ui_w.clone(); let shared_c = shared.clone(); let wake_c = wake.clone();
+            let harness_s = harness.to_string(); let method_s = method.to_string();
+            let provider_s = provider.to_string(); let key_s = key.to_string();
+            { let mut s = shared_c.lock().unwrap(); s.auth_open = true; s.auth_harness = harness_s.clone(); }
+            spawn_client(move |client| async move {
+                let _ = &shared_c;
+                let mut body = json!({"method": method_s.trim()});
+                if !provider_s.trim().is_empty() { body["provider"] = json!(provider_s.trim()); }
+                if !key_s.trim().is_empty() { body["key"] = json!(key_s.trim()); }
+                let resp = client.post(&format!("/api/harnesses/{}/auth/start", harness_s), body).await;
+                let err = match &resp {
+                    Some(v) => v.get("error").and_then(|e| e.as_str()).map(|s| s.to_string()),
+                    None => Some("Sign-in request failed — daemon unreachable".into()),
+                };
+                let ui_e = ui_c.clone();
+                if let Some(e) = err {
+                    let _ = slint::invoke_from_event_loop(move || { if let Some(u) = ui_e.upgrade() { u.set_auth_local_error(e.into()); } });
+                    flash_status(&ui_c, "Sign-in failed".into());
+                } else {
+                    let _ = slint::invoke_from_event_loop(move || { if let Some(u) = ui_e.upgrade() { u.set_auth_local_error("".into()); u.set_auth_key_text("".into()); u.set_auth_input_text("".into()); } });
+                }
+                wake_c.notify_one();
+            });
+        });
+    }
+    {
+        let ui_w = ui.as_weak(); let wake = wake.clone();
+        ui.on_auth_respond(move |harness, value| {
+            let value = value.to_string();
+            if value.trim().is_empty() { return; }
+            let ui_c = ui_w.clone(); let wake_c = wake.clone();
+            let harness_s = harness.to_string();
+            spawn_client(move |client| async move {
+                let resp = client.post(&format!("/api/harnesses/{}/auth/respond", harness_s), json!({"value": value.trim()})).await;
+                let err = match &resp {
+                    Some(v) => v.get("error").and_then(|e| e.as_str()).map(|s| s.to_string()),
+                    None => Some("Daemon unreachable".into()),
+                };
+                let ui_e = ui_c.clone();
+                if let Some(e) = err {
+                    let _ = slint::invoke_from_event_loop(move || { if let Some(u) = ui_e.upgrade() { u.set_auth_local_error(e.into()); } });
+                } else {
+                    let _ = slint::invoke_from_event_loop(move || { if let Some(u) = ui_e.upgrade() { u.set_auth_local_error("".into()); u.set_auth_input_text("".into()); } });
+                }
+                wake_c.notify_one();
+            });
+        });
+    }
+    {
+        let ui_w = ui.as_weak(); let wake = wake.clone();
+        ui.on_auth_cancel(move |harness| {
+            let ui_c = ui_w.clone(); let wake_c = wake.clone();
+            let harness_s = harness.to_string();
+            spawn_client(move |client| async move {
+                let resp = client.post(&format!("/api/harnesses/{}/auth/cancel", harness_s), json!({})).await;
+                if let Some(v) = resp {
+                    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+                        let m = err.to_string(); let ui_e = ui_c.clone();
+                        let _ = slint::invoke_from_event_loop(move || { if let Some(u) = ui_e.upgrade() { u.set_auth_local_error(m.into()); } });
+                    }
+                }
+                wake_c.notify_one();
+            });
+        });
+    }
+    {
+        let ui_w = ui.as_weak(); let wake = wake.clone();
+        ui.on_auth_logout(move |harness, provider| {
+            let ui_c = ui_w.clone(); let wake_c = wake.clone();
+            let harness_s = harness.to_string(); let provider_s = provider.to_string();
+            spawn_client(move |client| async move {
+                let mut body = json!({});
+                if !provider_s.trim().is_empty() { body["provider"] = json!(provider_s.trim()); }
+                let resp = client.post(&format!("/api/harnesses/{}/auth/logout", harness_s), body).await;
+                let err = match &resp {
+                    Some(v) => v.get("error").and_then(|e| e.as_str()).map(|s| s.to_string()),
+                    None => Some("Daemon unreachable".into()),
+                };
+                let ui_e = ui_c.clone();
+                if let Some(e) = err {
+                    let _ = slint::invoke_from_event_loop(move || { if let Some(u) = ui_e.upgrade() { u.set_auth_local_error(e.into()); } });
+                    flash_status(&ui_c, "Sign-out failed".into());
+                } else {
+                    let _ = slint::invoke_from_event_loop(move || { if let Some(u) = ui_e.upgrade() { u.set_auth_local_error("".into()); u.set_auth_input_text("".into()); } });
+                    flash_status(&ui_c, "Signed out".into());
+                }
+                wake_c.notify_one();
+            });
+        });
+    }
+    {
+        let wake = wake.clone();
+        ui.on_auth_refresh(move |_harness| { wake.notify_one(); });
+    }
+    {
+        let shared = shared.clone(); let wake = wake.clone();
+        ui.on_agent_panel_toggle(move |open| {
+            let mut s = shared.lock().unwrap();
+            s.agent_panel_open = open;
+            s.profile_dirty = false;
+            s.file_dirty = false;
+            drop(s);
+            wake.notify_one();
+        });
+    }
+    {
+        let shared = shared.clone();
+        ui.on_agent_edit_touched(move |field| {
+            let mut s = shared.lock().unwrap();
+            match field.as_str() {
+                "profile" => s.profile_dirty = true,
+                "file" => s.file_dirty = true,
+                _ => {}
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak(); let shared = shared.clone(); let wake = wake.clone();
+        ui.on_save_agent_profile(move |name, instructions| {
+            let ui_c = ui_w.clone(); let shared_c = shared.clone(); let wake_c = wake.clone();
+            let name_s = name.to_string(); let instr_s = instructions.to_string();
+            spawn_client(move |client| async move {
+                let id = resolve_selected_agent(&client).await;
+                if id.is_empty() { flash_status(&ui_c, "No agent selected".into()); return; }
+                let resp = client.put(&format!("/api/agents/{id}"), json!({"name": name_s, "instructions": instr_s})).await;
+                let ok = resp.as_ref().map(|v| v.get("id").is_some() && v.get("error").is_none()).unwrap_or(false);
+                if ok {
+                    shared_c.lock().unwrap().profile_dirty = false;
+                    flash_status(&ui_c, "Agent profile saved".into());
+                } else {
+                    flash_status(&ui_c, "Could not save agent profile".into());
+                }
+                wake_c.notify_one();
+            });
+        });
+    }
+    {
+        let ui_w = ui.as_weak(); let shared = shared.clone(); let wake = wake.clone();
+        ui.on_save_instructions_file(move |text, expected| {
+            let ui_c = ui_w.clone(); let shared_c = shared.clone(); let wake_c = wake.clone();
+            let text_s = text.to_string(); let expected_s = expected.to_string();
+            spawn_client(move |client| async move {
+                let id = resolve_selected_agent(&client).await;
+                if id.is_empty() { flash_status(&ui_c, "No agent selected".into()); return; }
+                let resp = client.put(&format!("/api/agents/{id}/instructions-file"), json!({"text": text_s, "expected": expected_s})).await;
+                if resp.as_ref().and_then(|v| v.get("ok")).and_then(|v| v.as_bool()).unwrap_or(false) {
+                    shared_c.lock().unwrap().file_dirty = false;
+                    let ui_e = ui_c.clone(); let t = text_s.clone();
+                    let _ = slint::invoke_from_event_loop(move || { if let Some(u) = ui_e.upgrade() { u.set_instructions_file_original(t.into()); u.set_instructions_file_error("".into()); u.set_instructions_file_exists(true); } });
+                    flash_status(&ui_c, "Instructions file saved".into());
+                } else {
+                    let msg = resp.as_ref().and_then(|v| v.get("error")).and_then(|e| e.as_str()).unwrap_or("Could not save instructions file").to_string();
+                    shared_c.lock().unwrap().file_dirty = true;
+                    let ui_e = ui_c.clone(); let m = msg.clone();
+                    let _ = slint::invoke_from_event_loop(move || { if let Some(u) = ui_e.upgrade() { u.set_instructions_file_error(m.into()); } });
+                    flash_status(&ui_c, msg);
+                }
+                wake_c.notify_one();
+            });
+        });
+    }
+    {
+        let shared = shared.clone(); let wake = wake.clone();
+        ui.on_reload_instructions_file(move || {
+            shared.lock().unwrap().file_dirty = false;
+            wake.notify_one();
+        });
+    }
+    {
+        let favorites = favorites.clone(); let wake = wake.clone();
+        ui.on_toggle_favorite(move |harness, id| {
+            let key = fav_key(&harness, &id);
+            {
+                let mut set = favorites.lock().unwrap();
+                if !set.remove(&key) { set.insert(key); }
+                save_favorites(&set);
+            }
+            wake.notify_one();
         });
     }
 

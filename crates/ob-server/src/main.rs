@@ -459,8 +459,14 @@ fn apply_agent_patch(a: &mut Agent, patch: &Value, cfg: &ob_core::Config, st: &A
     }
     if harness_changed && patch.get("model").is_none() {
         let def_default = harness_def(&a.harness).map(|d| d.default_model.to_string()).unwrap_or_default();
-        if !def_default.is_empty() { a.model = def_default; }
-        else if normalize_harness_id(&cfg.default_harness) == a.harness { a.model = cfg.default_model.clone(); }
+        if !def_default.is_empty() {
+            a.model = def_default;
+        } else if normalize_harness_id(&cfg.default_harness) == a.harness {
+            a.model = cfg.default_model.clone();
+        } else {
+            // Never carry a previous harness's model id into the new harness.
+            a.model.clear();
+        }
     }
     if let Some(v) = patch.get("reasoning_effort").and_then(|v| v.as_str()) {
         let e = v.trim().to_lowercase();
