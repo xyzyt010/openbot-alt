@@ -85,6 +85,34 @@ component GlyphTile inherits Rectangle {
     Icon { x: (root.width - root.glyph) / 2; y: (root.height - root.glyph) / 2; name: root.icon; size: root.glyph; tint: root.tone; }
 }
 
+component StatChip inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> value;
+    in property <float> pct: 0;
+    in property <bool> active: false;
+    callback clicked();
+    height: 26px; horizontal-stretch: 0; vertical-stretch: 0;
+    width: 77px + chip-label.preferred-width + chip-value.preferred-width;
+    border-radius: 8px;
+    background: root.active ? Theme.bg-active : (chip-touch.has-hover ? Theme.bg-hover : transparent);
+    border-color: root.active ? Theme.border-input : transparent; border-width: 1px;
+    HorizontalLayout {
+        padding-left: 7px; padding-right: 7px; spacing: 5px; cross-axis-alignment: center;
+        Icon { name: root.icon; size: 14px; tint: root.pct >= 90 ? Theme.danger : root.pct >= 75 ? Theme.warning : Theme.text-muted; vertical-stretch: 0; }
+        chip-label := Text { text: root.label; color: root.pct >= 90 ? Theme.danger : Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.4px; vertical-alignment: center; }
+        chip-value := Text { text: root.value; color: root.pct >= 90 ? Theme.danger : Theme.text-secondary; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+        Rectangle {
+            width: 34px; height: 4px; border-radius: 2px; background: Theme.track; vertical-stretch: 0;
+            Rectangle {
+                width: max(2px, parent.width * clamp(root.pct, 0.0, 100.0) / 100.0); height: 4px; border-radius: 2px;
+                background: root.pct >= 90 ? Theme.danger : root.pct >= 75 ? Theme.warning : Theme.accent;
+            }
+        }
+    }
+    chip-touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 component ProviderCard inherits Rectangle {
     in property <HarnessRow> h;
     callback auth();
@@ -199,6 +227,7 @@ export component MainWindow inherits Window {
         }
     }
     changed page => {
+        root.stats-popover-open = false;
         if (root.page == "newagent") {
             root.na-harness-index = root.default-harness-index;
             root.na-model-text = root.default-model-text;
@@ -283,6 +312,21 @@ export component MainWindow inherits Window {
     in property <string> sort-chats: "unread";
     in property <bool> compact-actions: true;
     in property <bool> show-steps: true;
+    in property <bool> show-resource-stats: true;
+    in property <string> stat-pss-label: "— / —";
+    in property <float> stat-pss-pct: 0;
+    in property <string> stat-pss-detail: "";
+    in property <string> stat-storage-label: "— / —";
+    in property <float> stat-storage-pct: 0;
+    in property <string> stat-storage-detail: "";
+    in property <string> stat-context-label: "— / —";
+    in property <float> stat-context-pct: 0;
+    in property <string> stat-context-detail: "";
+    in property <string> stat-cpu-label: "— / —";
+    in property <float> stat-cpu-pct: 0;
+    in property <string> stat-cpu-detail: "";
+    in property <string> stat-sampled-detail: "";
+    in-out property <bool> stats-popover-open: false;
     in property <bool> notify-failures: true;
     in property <bool> notify-task-replies: true;
     in property <bool> startup-on: false;
@@ -923,6 +967,38 @@ export component MainWindow inherits Window {
                     }
                 }
 
+                // ----- optional live resource stats (PSS / storage / context / CPU, used / available) -----
+                if root.show-resource-stats: Rectangle {
+                    height: 38px; horizontal-stretch: 1; background: Theme.bg-main;
+                    Rectangle { x: 0px; y: parent.height - 1px; width: 100%; height: 1px; background: Theme.border-subtle; }
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 12px; spacing: 5px; cross-axis-alignment: center;
+                        StatChip {
+                            icon: "memory"; label: "PSS"; value: root.stat-pss-label; pct: root.stat-pss-pct; active: root.stats-popover-open;
+                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
+                        }
+                        StatChip {
+                            icon: "storage"; label: "DISK"; value: root.stat-storage-label; pct: root.stat-storage-pct; active: root.stats-popover-open;
+                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
+                        }
+                        StatChip {
+                            icon: "chat_bubble"; label: "CTX"; value: root.stat-context-label; pct: root.stat-context-pct; active: root.stats-popover-open;
+                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
+                        }
+                        StatChip {
+                            icon: "bolt"; label: "CPU"; value: root.stat-cpu-label; pct: root.stat-cpu-pct; active: root.stats-popover-open;
+                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text { text: "live"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
+                        Rectangle { width: 5px; height: 5px; border-radius: 3px; background: root.daemon-ok ? Theme.success : Theme.danger; opacity: root.pulse ? 0.35 : 1.0; vertical-stretch: 0; }
+                        AppButton {
+                            label: "Details"; icon-name: "monitoring"; ghost: true; btn-height: 26px; icon-size: 14px; selected: root.stats-popover-open;
+                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
+                        }
+                    }
+                }
+
                 // ----- empty state -----
                 if root.messages.length == 0: VerticalLayout {
                     vertical-stretch: 1; spacing: 6px; alignment: center; cross-axis-alignment: center;
@@ -1025,11 +1101,25 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
-                            if msg.role != "user": HorizontalLayout {
+                            if msg.role == "system": Rectangle {
+                                border-radius: 12px; background: Theme.danger-soft; border-color: Theme.danger.with-alpha(0.28); border-width: 1px;
+                                HorizontalLayout {
+                                    padding: 11px; spacing: 9px; alignment: start;
+                                    Icon { name: "warning"; size: 17px; tint: Theme.danger; vertical-stretch: 0; }
+                                    VerticalLayout {
+                                        spacing: 3px; horizontal-stretch: 1; min-width: 0px;
+                                        Text { text: "Turn failed"; color: Theme.danger; font-size: 11.5px; font-weight: 700; }
+                                        Text { text: msg.text; color: Theme.text-primary; font-size: 13px; wrap: word-wrap; horizontal-stretch: 1; }
+                                    }
+                                    IconButton { box: 26px; Icon { name: "content_copy"; size: 15px; tint: Theme.text-muted; } clicked => { root.copy-message(msg.text); } }
+                                    IconButton { box: 26px; Icon { name: "delete"; size: 15px; tint: Theme.text-muted; } clicked => { root.delete-message(msg.id); } }
+                                }
+                            }
+                            if msg.role == "assistant": HorizontalLayout {
                                 alignment: start; spacing: 11px; width: 100%;
                                 BrandTile { id: root.selected-harness; box: 30px; glyph: 17px; vertical-stretch: 0; }
                                 Rectangle {
-                                    background: transparent; horizontal-stretch: 1;
+                                    background: transparent; horizontal-stretch: 1; min-width: 0px;
                                     msg-touch-a := TouchArea {
                                         width: 100%; height: 100%;
                                         VerticalLayout {
@@ -1940,6 +2030,11 @@ export component MainWindow inherits Window {
                                         SettingsRow {
                                             label: "Compact message actions"; desc: "Show copy, speak, retry and delete only while hovering a message.";
                                             ToggleSwitch { on: root.compact-actions; toggled(v) => { root.settings-set("compact_actions", v ? "true" : "false"); } }
+                                        }
+                                        SettingsDivider { }
+                                        SettingsRow {
+                                            label: "Show resource stats"; desc: "Show live PSS memory, storage, context window and CPU usage as used / available above the chat.";
+                                            ToggleSwitch { on: root.show-resource-stats; toggled(v) => { root.settings-set("show_resource_stats", v ? "true" : "false"); } }
                                         }
                                         SettingsDivider { }
                                         SettingsRow {
@@ -3134,6 +3229,121 @@ export component MainWindow inherits Window {
                             if (m.act == "feedback") { root.open-url("https://github.com/xyzyt010/openbot-alt/issues/new?title=Feedback"); }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // ----- resource usage details popover (T3-style machine load + context) -----
+    if root.stats-popover-open && root.show-resource-stats: Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height; background: transparent;
+        TouchArea { clicked => { root.stats-popover-open = false; } }
+        Rectangle {
+            x: max(76px, root.width - 476px); y: 102px; width: 452px; height: 478px;
+            border-radius: 15px; background: Theme.bg-popover; border-color: Theme.border-strong; border-width: 1px; clip: true;
+            TouchArea { clicked => { } }
+            VerticalLayout {
+                padding: 14px; spacing: 8px;
+                HorizontalLayout {
+                    spacing: 9px; cross-axis-alignment: center;
+                    GlyphTile { icon: "monitoring"; box: 32px; glyph: 17px; }
+                    VerticalLayout {
+                        spacing: 1px; horizontal-stretch: 1;
+                        Text { text: "Resource usage"; color: Theme.text-primary; font-size: 14px; font-weight: 700; }
+                        Text { text: "Live machine load & context · used / available"; color: Theme.text-muted; font-size: 11px; }
+                    }
+                    IconButton { box: 28px; Icon { name: "close"; size: 16px; tint: Theme.text-muted; } clicked => { root.stats-popover-open = false; } }
+                }
+                    Rectangle {
+                        border-radius: 10px; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                        VerticalLayout {
+                            padding: 10px; spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 7px; cross-axis-alignment: center;
+                                Icon { name: "memory"; size: 15px; tint: root.stat-pss-pct >= 90 ? Theme.danger : root.stat-pss-pct >= 75 ? Theme.warning : Theme.text-muted; vertical-stretch: 0; }
+                                Text { text: "PSS MEMORY"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text { text: root.stat-pss-label; color: Theme.text-primary; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                height: 5px; border-radius: 3px; background: Theme.track;
+                                Rectangle {
+                                    width: max(2px, parent.width * clamp(root.stat-pss-pct, 0.0, 100.0) / 100.0); height: 5px; border-radius: 3px;
+                                    background: root.stat-pss-pct >= 90 ? Theme.danger : root.stat-pss-pct >= 75 ? Theme.warning : Theme.accent;
+                                }
+                            }
+                            Text { text: root.stat-pss-detail; color: Theme.text-muted; font-size: 11.5px; wrap: word-wrap; }
+                        }
+                    }
+                    Rectangle {
+                        border-radius: 10px; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                        VerticalLayout {
+                            padding: 10px; spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 7px; cross-axis-alignment: center;
+                                Icon { name: "storage"; size: 15px; tint: root.stat-storage-pct >= 90 ? Theme.danger : root.stat-storage-pct >= 75 ? Theme.warning : Theme.text-muted; vertical-stretch: 0; }
+                                Text { text: "STORAGE"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text { text: root.stat-storage-label; color: Theme.text-primary; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                height: 5px; border-radius: 3px; background: Theme.track;
+                                Rectangle {
+                                    width: max(2px, parent.width * clamp(root.stat-storage-pct, 0.0, 100.0) / 100.0); height: 5px; border-radius: 3px;
+                                    background: root.stat-storage-pct >= 90 ? Theme.danger : root.stat-storage-pct >= 75 ? Theme.warning : Theme.accent;
+                                }
+                            }
+                            Text { text: root.stat-storage-detail; color: Theme.text-muted; font-size: 11.5px; wrap: word-wrap; }
+                        }
+                    }
+                    Rectangle {
+                        border-radius: 10px; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                        VerticalLayout {
+                            padding: 10px; spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 7px; cross-axis-alignment: center;
+                                Icon { name: "chat_bubble"; size: 15px; tint: root.stat-context-pct >= 90 ? Theme.danger : root.stat-context-pct >= 75 ? Theme.warning : Theme.text-muted; vertical-stretch: 0; }
+                                Text { text: "CONTEXT WINDOW"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text { text: root.stat-context-label; color: Theme.text-primary; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                height: 5px; border-radius: 3px; background: Theme.track;
+                                Rectangle {
+                                    width: max(2px, parent.width * clamp(root.stat-context-pct, 0.0, 100.0) / 100.0); height: 5px; border-radius: 3px;
+                                    background: root.stat-context-pct >= 90 ? Theme.danger : root.stat-context-pct >= 75 ? Theme.warning : Theme.accent;
+                                }
+                            }
+                            Text { text: root.stat-context-detail; color: Theme.text-muted; font-size: 11.5px; wrap: word-wrap; }
+                        }
+                    }
+                    Rectangle {
+                        border-radius: 10px; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                        VerticalLayout {
+                            padding: 10px; spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 7px; cross-axis-alignment: center;
+                                Icon { name: "bolt"; size: 15px; tint: root.stat-cpu-pct >= 90 ? Theme.danger : root.stat-cpu-pct >= 75 ? Theme.warning : Theme.text-muted; vertical-stretch: 0; }
+                                Text { text: "CPU LOAD"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text { text: root.stat-cpu-label; color: Theme.text-primary; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                height: 5px; border-radius: 3px; background: Theme.track;
+                                Rectangle {
+                                    width: max(2px, parent.width * clamp(root.stat-cpu-pct, 0.0, 100.0) / 100.0); height: 5px; border-radius: 3px;
+                                    background: root.stat-cpu-pct >= 90 ? Theme.danger : root.stat-cpu-pct >= 75 ? Theme.warning : Theme.accent;
+                                }
+                            }
+                            Text { text: root.stat-cpu-detail; color: Theme.text-muted; font-size: 11.5px; wrap: word-wrap; }
+                        }
+                    }
+                Rectangle { height: 1px; background: Theme.border-subtle; }
+                HorizontalLayout {
+                    spacing: 6px; cross-axis-alignment: center;
+                    Icon { name: "info"; size: 13px; tint: Theme.text-faint; vertical-stretch: 0; }
+                    Text { text: root.stat-sampled-detail; color: Theme.text-faint; font-size: 10.5px; horizontal-stretch: 1; overflow: elide; }
+                    Text { text: "Toggle in Settings → General"; color: Theme.text-faint; font-size: 10.5px; }
                 }
             }
         }

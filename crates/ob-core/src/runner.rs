@@ -147,8 +147,109 @@ fn clean_output(s: &str) -> String {
     auth::strip_ansi(s).trim().to_string()
 }
 
+fn json_error_status(v: &serde_json::Value) -> Option<u64> {
+    for key in ["status", "statusCode", "status_code", "code"] {
+        if let Some(n) = v.get(key).and_then(|x| x.as_u64()) {
+            if n >= 400 { return Some(n); }
+        }
+    }
+    None
+}
+
+/// Pull a readable error message out of provider/CLI JSON payloads (for
+/// example OpenCode's streamed `{"type":"error", "error":{...},
+/// "response":{"body":"{\"message\":\"Free usage limit reached...\"}"}}`).
+fn json_error_message(v: &serde_json::Value) -> Option<(String, Option<u64>)> {
+    if let Some(err) = v.get("error") {
+        if let Some(s) = err.as_str() {
+            let s = s.trim();
+            if s.starts_with('{') {
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(s) {
+                    if let Some((m, st)) = json_error_message(&parsed) {
+                        return Some((m, st.or_else(|| json_error_status(v))));
+                    }
+                }
+            }
+            if !s.is_empty() { return Some((s.to_string(), json_error_status(v))); }
+        }
+        if let Some(msg) = err.get("message").and_then(|m| m.as_str()).map(str::trim).filter(|m| !m.is_empty()) {
+            return Some((msg.to_string(), json_error_status(err).or_else(|| json_error_status(v))));
+        }
+        if let Some((m, st)) = json_error_message(err) {
+            return Some((m, st.or_else(|| json_error_status(v))));
+        }
+    }
+    if let Some(resp) = v.get("response") {
+        if let Some(body) = resp.get("body") {
+            if let Some(s) = body.as_str() {
+                let s = s.trim();
+                if s.starts_with('{') {
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(s) {
+                        if let Some((m, st)) = json_error_message(&parsed) {
+                            return Some((m, st.or_else(|| json_error_status(resp))));
+                        }
+                    }
+                }
+                if !s.is_empty() {
+                    let short: String = s.chars().take(500).collect();
+                    return Some((short, json_error_status(resp)));
+                }
+            }
+            if let Some((m, st)) = json_error_message(body) {
+                return Some((m, st.or_else(|| json_error_status(resp))));
+            }
+        }
+        if let Some((m, st)) = json_error_message(resp) {
+            return Some((m, st.or_else(|| json_error_status(resp))));
+        }
+    }
+    if let Some(msg) = v.get("message").and_then(|m| m.as_str()).map(str::trim).filter(|m| !m.is_empty()) {
+        return Some((msg.to_string(), json_error_status(v)));
+    }
+    None
+}
+
+fn friendly_json_error(prefix: &str, raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let l = line.trim();
+        if !l.starts_with('{') { continue; }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else { continue };
+        let is_error = v.get("type").and_then(|t| t.as_str()) == Some("error")
+            || v.get("error").is_some()
+            || v.get("response").is_some()
+            || json_error_status(&v).is_some();
+        if !is_error { continue; }
+        if let Some((msg, status)) = json_error_message(&v) {
+            let status = status.or_else(|| v.get("response").and_then(json_error_status));
+            let lower = msg.to_lowercase();
+            let mut out = if lower.contains("sign in") || lower.contains("sign-in") || lower.contains("login") || lower.contains("auth")
+                || lower.contains("unauthorized") || lower.contains("api key") || lower.contains("credential") {
+                format!("{prefix}: sign-in required — {msg}")
+            } else {
+                format!("{prefix}: {msg}")
+            };
+            if let Some(st) = status {
+                if !out.contains("HTTP") { out.push_str(&format!(" (HTTP {st})")); }
+            }
+            return Some(out);
+        }
+    }
+    None
+}
+
 fn error_from_failure(prefix: &str, stdout: &str, stderr: &str) -> anyhow::Error {
     let raw = if stderr.trim().is_empty() { stdout } else { stderr };
+    if let Some(friendly) = friendly_json_error(prefix, raw) {
+        return anyhow::anyhow!(friendly);
+    }
+    // Some CLIs put structured errors on stdout while stderr has a crash line;
+    // try the other stream too before falling back to the raw tail.
+    let other = if stderr.trim().is_empty() { "" } else { stdout };
+    if !other.trim().is_empty() {
+        if let Some(friendly) = friendly_json_error(prefix, other) {
+            return anyhow::anyhow!(friendly);
+        }
+    }
     let text = clean_output(raw);
     let tail: String = text.chars().rev().take(900).collect::<String>().chars().rev().collect();
     let lower = tail.to_lowercase();
@@ -504,4 +605,15 @@ mod tests {
         let s = r#"{"thread":{"id":"t1"},"reply":"Done."}"#;
         assert_eq!(extract_t3_reply(s).as_deref(), Some("Done."));
     }
+    #[test]
+    fn extracts_friendly_message_from_opencode_json_error() {
+        let raw = r#"{"type":"step_start","timestamp":"1","sessionID":"s"}
+{"type":"error","timestamp":"2","sessionID":"s","error":{"type":"provider","message":"Free usage limit reached. Connect a provider."},"response":{"status":429,"body":"{\"type\":\"FreeUsageLimitError\",\"message\":\"Free usage limit reached. Connect a provider.\"}"}}"#;
+        let err = error_from_failure("OpenCode failed", raw, "");
+        let msg = err.to_string();
+        assert!(msg.contains("Free usage limit reached"), "{msg}");
+        assert!(msg.contains("HTTP 429"), "{msg}");
+        assert!(!msg.contains("step_start"), "{msg}");
+    }
+
 }

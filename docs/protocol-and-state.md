@@ -20,6 +20,8 @@ client `POST /api/pair {code}` → token (stored SHA-256-hashed daemon-side).
 | `GET/POST /api/agents`, `GET /api/agents/{id}/messages`, `POST …/messages|stop|pause` | agents + FIFO chat |
 | `GET /api/notch` | dynamic-island presentation (failed>working>waiting>idle) |
 | `GET /api/tunnels`, `POST /api/tunnels/cloudflare/start|stop` | Cloudflare/Tailscale status + quick/named tunnel |
+| `POST /api/tunnels/opentunnel/start|stop|install` | OpenTunnel blind-TLS pairing transport (managed CLI, status/URL in `/api/tunnels`) |
+| `GET /api/stats?agent_id=…&context_limit=…` | live PSS memory / limit, storage used/total, context estimate/window, CPU used/available cores |
 | `GET /api/stt/status`, `POST /api/stt/download`, `POST /api/stt/transcribe` | local Cohere STT (WAV upload → transcript) |
 | `WS /ws?token=…` | push events: `message.delta/done/failed/queued`, `agent.state`, `harness.update`, `tunnel.update`, `stt.download/status`; client may send `{"kind":"dictation.transcript","agent_id":…,"text":…}` |
 

@@ -15,6 +15,7 @@ pub mod muse;
 pub mod protocol;
 pub mod runner;
 pub mod secrets;
+pub mod stats;
 pub mod store;
 pub mod tunnel;
 

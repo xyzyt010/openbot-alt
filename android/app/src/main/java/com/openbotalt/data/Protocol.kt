@@ -205,3 +205,27 @@ data class NotchPresentation(
     val subtitle: String = "",
     val priority: Int = 0,
 )
+
+@Serializable
+data class ResourceStats(
+    @SerialName("pss_bytes") val pssBytes: Long = 0,
+    @SerialName("rss_bytes") val rssBytes: Long = 0,
+    @SerialName("process_count") val processCount: Int = 0,
+    @SerialName("memory_limit_bytes") val memoryLimitBytes: Long = 0,
+    @SerialName("memory_limit_source") val memoryLimitSource: String = "host",
+    @SerialName("memory_total_bytes") val memoryTotalBytes: Long = 0,
+    @SerialName("memory_available_bytes") val memoryAvailableBytes: Long = 0,
+    @SerialName("memory_used_bytes") val memoryUsedBytes: Long = 0,
+    @SerialName("storage_used_bytes") val storageUsedBytes: Long = 0,
+    @SerialName("storage_total_bytes") val storageTotalBytes: Long = 0,
+    @SerialName("storage_available_bytes") val storageAvailableBytes: Long = 0,
+    @SerialName("context_used_tokens") val contextUsedTokens: Long = 0,
+    @SerialName("context_limit_tokens") val contextLimitTokens: Long = 0,
+    @SerialName("context_estimated") val contextEstimated: Boolean = true,
+    @SerialName("cpu_used_cores") val cpuUsedCores: Double = 0.0,
+    @SerialName("cpu_limit_cores") val cpuLimitCores: Double = 0.0,
+    @SerialName("cpu_host_percent") val cpuHostPercent: Double = 0.0,
+    @SerialName("cpu_count") val cpuCount: Int = 0,
+    @SerialName("process_cpu_percent") val processCpuPercent: Double = 0.0,
+    @SerialName("sampled_at") val sampledAt: Long = 0,
+)

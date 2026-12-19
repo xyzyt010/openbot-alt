@@ -86,6 +86,45 @@ fn auth_method_icon(kind: &str) -> &'static str {
         _ => "login",
     }
 }
+fn fmt_bytes(n: u64) -> String {
+    // T3 Code-style adaptive precision: 2 decimals below 10, 1 below 100, 0 above.
+    if n < 1024 { return format!("{n} B"); }
+    let units = ["KB", "MB", "GB", "TB"];
+    let mut value = n as f64 / 1024.0;
+    let mut idx = 0usize;
+    let (mut rounded, mut digits) = {
+        let two = (value * 100.0).round() / 100.0;
+        if two < 10.0 { (two, 2) } else {
+            let one = (value * 10.0).round() / 10.0;
+            if one < 100.0 { (one, 1) } else { ((value).round(), 0) }
+        }
+    };
+    while rounded >= 1024.0 && idx < units.len() - 1 {
+        value /= 1024.0;
+        idx += 1;
+        let two = (value * 100.0).round() / 100.0;
+        if two < 10.0 { rounded = two; digits = 2; }
+        else {
+            let one = (value * 10.0).round() / 10.0;
+            if one < 100.0 { rounded = one; digits = 1; } else { rounded = value.round(); digits = 0; }
+        }
+    }
+    format!("{:.*} {}", digits, rounded, units[idx])
+}
+fn fmt_tokens(n: u64) -> String {
+    let v = n as f64;
+    let trim = |x: f64| if (x - x.round()).abs() < 0.05 { format!("{}", x.round() as i64) } else { format!("{x:.1}") };
+    if v < 1000.0 { format!("{n}") }
+    else if v < 10_000.0 { format!("{}k", trim((v / 100.0).round() / 10.0)) }
+    else if v < 999_500.0 { format!("{}k", (v / 1000.0).round() as u64) }
+    else { format!("{}m", trim((v / 100_000.0).round() / 10.0)) }
+}
+fn fmt_cores(v: f64) -> String {
+    if (v - v.round()).abs() < 0.05 { format!("{}", v.round() as i64) } else { format!("{v:.1}") }
+}
+fn pct_of(x: f64, y: f64) -> f32 {
+    if y > 0.0 { ((x / y) * 100.0).clamp(0.0, 100.0) as f32 } else { 0.0 }
+}
 fn compact_context(n: u64) -> String {
     if n >= 1_000_000 {
         if n % 1_000_000 == 0 { format!("{}M", n / 1_000_000) } else { format!("{:.1}M", n as f64 / 1_000_000.0) }
@@ -1230,6 +1269,9 @@ fn main() {
                 let sel_model_meta = chosen_model.map(model_meta).unwrap_or_default();
                 let chosen_model_is_default = chosen_model.and_then(|m| m.get("is_default").and_then(|v| v.as_bool())).unwrap_or(false);
                 let selected_model_display_name: Option<String> = chosen_model.and_then(|m| m.get("name")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
+                // Optional T3-style resource stats: PSS memory, storage, context window and CPU.
+                let ctx_limit_q = chosen_model.and_then(|m| m.get("context_window")).and_then(|v| v.as_u64()).unwrap_or(0);
+                let stats_v = client.get(&format!("/api/stats?agent_id={sel}&context_limit={ctx_limit_q}")).await.unwrap_or(json!({}));
 
                 let mood_name = derive_mood(&messages_v);
                 // Settings → Notifications → Task replies gates the "responded" flash.
@@ -1518,6 +1560,77 @@ fn main() {
                         ui.set_model_efforts(slint::ModelRc::new(slint::VecModel::from(model_efforts_v.iter().map(|e| slint::SharedString::from(e.clone())).collect::<Vec<_>>())));
                         ui.set_model_efforts_configurable(efforts_configurable);
                         let _ = model_default_effort;
+                        {
+                            let sg = |k: &str| stats_v.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+                            let sf = |k: &str| stats_v.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let sb = |k: &str| stats_v.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+                            let ss = |k: &str| stats_v.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            // PSS memory / limit
+                            let pss = sg("pss_bytes");
+                            let mlim = sg("memory_limit_bytes");
+                            if mlim > 0 {
+                                ui.set_stat_pss_label(format!("{} / {}", fmt_bytes(pss), fmt_bytes(mlim)).into());
+                                ui.set_stat_pss_pct(pct_of(pss as f64, mlim as f64));
+                                let src = if ss("memory_limit_source") == "cgroup" { "cgroup" } else { "host RAM" };
+                                ui.set_stat_pss_detail(format!(
+                                    "OpenBot PSS ({} processes) · system {} used, {} available\nLimit: {} ({})",
+                                    sg("process_count"), fmt_bytes(sg("memory_used_bytes")), fmt_bytes(sg("memory_available_bytes")), fmt_bytes(mlim), src
+                                ).into());
+                            } else {
+                                ui.set_stat_pss_label("— / —".into());
+                                ui.set_stat_pss_pct(0.0);
+                                ui.set_stat_pss_detail("Waiting for memory sample…".into());
+                            }
+                            // Storage
+                            let sused = sg("storage_used_bytes");
+                            let stotal = sg("storage_total_bytes");
+                            if stotal > 0 {
+                                ui.set_stat_storage_label(format!("{} / {}", fmt_bytes(sused), fmt_bytes(stotal)).into());
+                                ui.set_stat_storage_pct(pct_of(sused as f64, stotal as f64));
+                                let path = ss("storage_path");
+                                ui.set_stat_storage_detail(format!(
+                                    "Data directory filesystem · {} available\n{}",
+                                    fmt_bytes(sg("storage_available_bytes")), if path.is_empty() { "data dir".into() } else { path }
+                                ).into());
+                            } else {
+                                ui.set_stat_storage_label("— / —".into());
+                                ui.set_stat_storage_pct(0.0);
+                                ui.set_stat_storage_detail("Storage sample unavailable.".into());
+                            }
+                            // Context window
+                            let cused = sg("context_used_tokens");
+                            let climit = sg("context_limit_tokens");
+                            if climit > 0 {
+                                let tilde = if sb("context_estimated") { "~" } else { "" };
+                                ui.set_stat_context_label(format!("{}{} / {}", tilde, fmt_tokens(cused), fmt_tokens(climit)).into());
+                                ui.set_stat_context_pct(pct_of(cused as f64, climit as f64));
+                                ui.set_stat_context_detail(format!(
+                                    "Estimated from instructions + last 12 messages ({} in context)\nLimit from model metadata · 128k default if unreported",
+                                    sg("context_messages")
+                                ).into());
+                            } else {
+                                ui.set_stat_context_label("— / —".into());
+                                ui.set_stat_context_pct(0.0);
+                                ui.set_stat_context_detail("Select an agent to estimate its context window.".into());
+                            }
+                            // CPU
+                            let cused_cores = sf("cpu_used_cores");
+                            let climit_cores = sf("cpu_limit_cores");
+                            if climit_cores > 0.0 {
+                                let unit = if (climit_cores - 1.0).abs() < 0.05 { "core" } else { "cores" };
+                                ui.set_stat_cpu_label(format!("{} / {} {}", fmt_cores(cused_cores), fmt_cores(climit_cores), unit).into());
+                                ui.set_stat_cpu_pct(pct_of(cused_cores, climit_cores));
+                                ui.set_stat_cpu_detail(format!(
+                                    "Host {:.0}% · {} logical CPUs\nOpenBot processes {:.1}% (100% = one full core)",
+                                    sf("cpu_host_percent"), sg("cpu_count"), sf("process_cpu_percent")
+                                ).into());
+                            } else {
+                                ui.set_stat_cpu_label("— / —".into());
+                                ui.set_stat_cpu_pct(0.0);
+                                ui.set_stat_cpu_detail("CPU sample unavailable.".into());
+                            }
+                            ui.set_stat_sampled_detail(format!("Sampled by openbotd · {}", chrono::Local::now().format("%H:%M:%S")).into());
+                        }
 
                         // Agent profile drawer (description, instructions, workspace file)
                         if let Some(a) = sel_agent.as_ref() {
@@ -1670,9 +1783,9 @@ fn main() {
                         // clobber what the user is typing (dirty flags).
                         if !ui.get_network_user_dirty() { ui.set_network_user_text(user_id_c.clone().into()); }
                         if !ui.get_network_domain_dirty() { ui.set_network_domain_text(domain_c.clone().into()); }
-                        let stt_dl = stt_rc.get("downloaded").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let _stt_dl = stt_rc.get("downloaded").and_then(|v| v.as_bool()).unwrap_or(false);
                         if !status_fresh {
-                            ui.set_status_line(format!("daemon {base_c} · STT model {} · agents {}", if stt_dl { "downloaded" } else { "downloading…" }, agents_rc.len()).into());
+                            ui.set_status_line(format!("{} {} · OpenTunnel {}", agents_rc.len(), if agents_rc.len() == 1 { "agent" } else { "agents" }, if ot_running_c { "on" } else { "off" }).into());
                         }
                         if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG invoke done sets"); }
                         ui.set_dict_listening(listening);
@@ -1714,6 +1827,7 @@ fn main() {
                             ui.set_sort_chats(settings_rc.get("sort_chats").and_then(|v| v.as_str()).unwrap_or("unread").into());
                             ui.set_compact_actions(settings_rc.get("compact_actions").and_then(|v| v.as_bool()).unwrap_or(true));
                             ui.set_show_steps(settings_rc.get("show_steps").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_show_resource_stats(settings_rc.get("show_resource_stats").and_then(|v| v.as_bool()).unwrap_or(true));
                             ui.set_notify_failures(settings_rc.get("notify_failures").and_then(|v| v.as_bool()).unwrap_or(true));
                             ui.set_notify_task_replies(settings_rc.get("notify_task_replies").and_then(|v| v.as_bool()).unwrap_or(true));
                             ui.set_startup_on(settings_rc.get("launch_at_startup").and_then(|v| v.as_bool()).unwrap_or(false));

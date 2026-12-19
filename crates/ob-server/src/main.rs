@@ -224,6 +224,22 @@ async fn pair(State(st): State<AppState>, Json(req): Json<PairRequest>) -> Resul
     Ok(Json(PairResponse { token, server_url: url, protocol_version: PROTOCOL_VERSION }))
 }
 
+async fn stats(State(st): State<AppState>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Result<Json<ob_core::stats::ResourceStats>, StatusCode> {
+    require_auth(&st, &h).await?;
+    let mut s = ob_core::stats::collect(&ob_core::data_dir());
+    let limit = q.get("context_limit").and_then(|v| v.parse::<u64>().ok());
+    let cfg = st.cfg.lock().await.clone();
+    let agent = q.get("agent_id").filter(|id| !id.is_empty()).and_then(|id| st.store.agent(id));
+    match agent.as_ref() {
+        Some(a) => {
+            let msgs = st.store.messages(&a.id, 200);
+            ob_core::stats::apply_context(&mut s, Some(a), &cfg, &msgs, limit);
+        }
+        None => ob_core::stats::apply_context(&mut s, None, &cfg, &[], limit),
+    }
+    Ok(Json(s))
+}
+
 async fn harnesses(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Vec<HarnessInfo>>, StatusCode> {
     require_auth(&st, &h).await?;
     Ok(Json(harness_snapshot(&st, false).await))
@@ -1010,6 +1026,7 @@ async fn settings_get(State(st): State<AppState>, h: HeaderMap) -> Result<Json<V
         "opentunnel_autostart": cfg.opentunnel_autostart,
         "send_shortcut": cfg.send_shortcut, "sort_chats": cfg.sort_chats,
         "compact_actions": cfg.compact_actions, "show_steps": cfg.show_steps,
+        "show_resource_stats": cfg.show_resource_stats,
         "notify_failures": cfg.notify_failures, "notify_task_replies": cfg.notify_task_replies,
         "launch_at_startup": cfg.launch_at_startup, "show_tray": cfg.show_tray,
         "notch_idle": cfg.notch_idle, "notch_greeting": cfg.notch_greeting, "notch_on_top": cfg.notch_on_top,
@@ -1070,6 +1087,7 @@ async fn settings_post(State(st): State<AppState>, h: HeaderMap, Json(body): Jso
     if let Some(v) = body.get("sort_chats").and_then(|v| v.as_str()) { if ["unread", "recent", "manual"].contains(&v) { cfg.sort_chats = v.into(); } }
     if let Some(v) = body.get("compact_actions").and_then(|v| v.as_bool()) { cfg.compact_actions = v; }
     if let Some(v) = body.get("show_steps").and_then(|v| v.as_bool()) { cfg.show_steps = v; }
+    if let Some(v) = body.get("show_resource_stats").and_then(|v| v.as_bool()) { cfg.show_resource_stats = v; }
     if let Some(v) = body.get("notify_failures").and_then(|v| v.as_bool()) { cfg.notify_failures = v; }
     if let Some(v) = body.get("notify_task_replies").and_then(|v| v.as_bool()) { cfg.notify_task_replies = v; }
     if let Some(v) = body.get("launch_at_startup").and_then(|v| v.as_bool()) { cfg.launch_at_startup = v; }
@@ -1345,6 +1363,7 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/health", get(health))
         .route("/api/info", get(info))
+        .route("/api/stats", get(stats))
         .route("/api/pair/start", post(pair_start))
         .route("/api/pair", post(pair))
         .route("/api/harnesses", get(harnesses))

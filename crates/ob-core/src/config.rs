@@ -48,6 +48,9 @@ pub struct Config {
     pub compact_actions: bool,
     #[serde(default = "default_true")]
     pub show_steps: bool,
+    /// Optional T3-style resource stats bar in chat (PSS RAM, storage, context, CPU).
+    #[serde(default = "default_true")]
+    pub show_resource_stats: bool,
     #[serde(default = "default_true")]
     pub notify_failures: bool,
     #[serde(default = "default_true")]
@@ -274,6 +277,7 @@ impl Default for Config {
             sort_chats: default_sort_chats(),
             compact_actions: true,
             show_steps: true,
+            show_resource_stats: true,
             notify_failures: true,
             notify_task_replies: true,
             launch_at_startup: false,
