@@ -24,6 +24,28 @@ data class Agent(
 )
 
 @Serializable
+data class TokenUsage(
+    @SerialName("used_tokens") val usedTokens: Long = 0,
+    @SerialName("max_tokens") val maxTokens: Long? = null,
+    @SerialName("input_tokens") val inputTokens: Long = 0,
+    @SerialName("cached_input_tokens") val cachedInputTokens: Long = 0,
+    @SerialName("cache_creation_tokens") val cacheCreationTokens: Long = 0,
+    @SerialName("output_tokens") val outputTokens: Long = 0,
+    @SerialName("reasoning_output_tokens") val reasoningOutputTokens: Long = 0,
+    @SerialName("total_tokens") val totalTokens: Long = 0,
+    @SerialName("cost_usd") val costUsd: Double? = null,
+    @SerialName("auto_compact_threshold") val autoCompactThreshold: Long? = null,
+    val source: String = "",
+    val provider: String = "",
+    val model: String = "",
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("updated_at") val updatedAt: Long = 0,
+    val available: Boolean = false,
+    @SerialName("report_status") val reportStatus: String = "",
+    val compactions: Int = 0,
+)
+
+@Serializable
 data class ChatMessage(
     val id: String = "",
     @SerialName("agent_id") val agentId: String = "",
@@ -31,6 +53,7 @@ data class ChatMessage(
     val text: String = "",
     val ts: Long = 0,
     val status: String = "",
+    val usage: TokenUsage? = null,
 )
 
 @Serializable
@@ -208,6 +231,12 @@ data class NotchPresentation(
 
 @Serializable
 data class ResourceStats(
+    @SerialName("sampled_at") val sampledAt: Long = 0,
+    @SerialName("cpu_utilization") val cpuUtilization: Double? = null,
+    @SerialName("cpu_count") val cpuCount: Int = 0,
+    @SerialName("total_memory_bytes") val totalMemoryBytes: Long = 0,
+    @SerialName("available_memory_bytes") val availableMemoryBytes: Long = 0,
+    @SerialName("used_memory_bytes") val usedMemoryBytes: Long = 0,
     @SerialName("pss_bytes") val pssBytes: Long = 0,
     @SerialName("rss_bytes") val rssBytes: Long = 0,
     @SerialName("process_count") val processCount: Int = 0,
@@ -219,13 +248,25 @@ data class ResourceStats(
     @SerialName("storage_used_bytes") val storageUsedBytes: Long = 0,
     @SerialName("storage_total_bytes") val storageTotalBytes: Long = 0,
     @SerialName("storage_available_bytes") val storageAvailableBytes: Long = 0,
-    @SerialName("context_used_tokens") val contextUsedTokens: Long = 0,
-    @SerialName("context_limit_tokens") val contextLimitTokens: Long = 0,
-    @SerialName("context_estimated") val contextEstimated: Boolean = true,
     @SerialName("cpu_used_cores") val cpuUsedCores: Double = 0.0,
     @SerialName("cpu_limit_cores") val cpuLimitCores: Double = 0.0,
     @SerialName("cpu_host_percent") val cpuHostPercent: Double = 0.0,
-    @SerialName("cpu_count") val cpuCount: Int = 0,
     @SerialName("process_cpu_percent") val processCpuPercent: Double = 0.0,
-    @SerialName("sampled_at") val sampledAt: Long = 0,
+    @SerialName("cpu_pressure") val cpuPressure: String = "none",
+    @SerialName("memory_pressure") val memoryPressure: String = "none",
+    @SerialName("io_pressure") val ioPressure: String = "none",
+    @SerialName("disk_pressure") val diskPressure: String = "none",
+    @SerialName("context_available") val contextAvailable: Boolean = false,
+    @SerialName("context_used_tokens") val contextUsedTokens: Long? = null,
+    @SerialName("context_limit_tokens") val contextLimitTokens: Long? = null,
+    @SerialName("context_remaining_tokens") val contextRemainingTokens: Long? = null,
+    @SerialName("context_used_pct") val contextUsedPct: Double? = null,
+    @SerialName("context_input_tokens") val contextInputTokens: Long? = null,
+    @SerialName("context_cached_input_tokens") val contextCachedInputTokens: Long? = null,
+    @SerialName("context_output_tokens") val contextOutputTokens: Long? = null,
+    @SerialName("context_reasoning_tokens") val contextReasoningTokens: Long? = null,
+    @SerialName("context_auto_compact_threshold") val contextAutoCompactThreshold: Long? = null,
+    @SerialName("context_cost_usd") val contextCostUsd: Double? = null,
+    @SerialName("context_source") val contextSource: String = "",
+    @SerialName("context_model") val contextModel: String = "",
 )

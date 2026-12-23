@@ -4,7 +4,7 @@ members = ["crates/ob-core", "crates/ob-stt", "crates/ob-tts", "crates/ob-server
 default-members = ["crates/ob-core", "crates/ob-stt", "crates/ob-server"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 description = "OpenBot alternative: local-first persistent AI teammates (Rust daemon + Slint GUI + Kotlin Android client)"

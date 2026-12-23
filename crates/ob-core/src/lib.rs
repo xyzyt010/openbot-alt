@@ -18,6 +18,7 @@ pub mod secrets;
 pub mod stats;
 pub mod store;
 pub mod tunnel;
+pub mod usage;
 
 pub use config::Config;
 pub use harness::{HarnessId, HarnessInfo, HarnessRegistry, ModelInfo};

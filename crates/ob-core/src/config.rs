@@ -48,9 +48,14 @@ pub struct Config {
     pub compact_actions: bool,
     #[serde(default = "default_true")]
     pub show_steps: bool,
-    /// Optional T3-style resource stats bar in chat (PSS RAM, storage, context, CPU).
+    /// Optional T3-style machine load + context strip in chat (CPU, memory,
+    /// storage and provider-reported context window).
     #[serde(default = "default_true")]
     pub show_resource_stats: bool,
+    /// Carry the conversation across provider/model switches (T3 Code-style
+    /// context handoff) instead of starting the new provider cold.
+    #[serde(default = "default_true")]
+    pub context_handoff: bool,
     #[serde(default = "default_true")]
     pub notify_failures: bool,
     #[serde(default = "default_true")]
@@ -278,6 +283,7 @@ impl Default for Config {
             compact_actions: true,
             show_steps: true,
             show_resource_stats: true,
+            context_handoff: true,
             notify_failures: true,
             notify_task_replies: true,
             launch_at_startup: false,

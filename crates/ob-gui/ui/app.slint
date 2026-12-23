@@ -17,9 +17,9 @@ export struct AgentRow { id: string, name: string, harness: string, model: strin
 export struct UsageRow { id: string, name: string, user-msgs: int, assistant-msgs: int, total-msgs: int }
 export struct FileRow { name: string, size: string, modified: string }
 export struct HarnessRow { id: string, name: string, installed: bool, version: string, latest: string, update: bool, source: string, active: bool, installable: bool, brand: color, initial: string, icon: string, signed-in: bool, auth-status: string, account: string, description: string, flow-active: bool }
-export struct ModelRow { id: string, harness: string, source: string, is-free: bool, label: string, meta: string, effort-count: int, vision: bool, is-default: bool, favorite: bool, description: string }
+export struct ModelRow { id: string, harness: string, source: string, is-free: bool, label: string, meta: string, effort-count: int, vision: bool, is-default: bool, favorite: bool, description: string, is-header: bool }
 export struct AuthMethodRow { id: string, label: string, description: string, kind: string, icon: string, requires-key: bool, target-required: bool, default-target: string, key-env: string }
-export struct ChatRow { id: string, role: string, text: string, status: string, sep: string, dark-text: bool }
+export struct ChatRow { id: string, role: string, text: string, status: string, sep: string, dark-text: bool, usage: string }
 export struct ServerRow { label: string, url: string, active: bool, kind: string }
 export struct SttModelRow { id: string, name: string, params: string, recommended: string, downloaded: bool, selected: bool, notes: string }
 export struct TtsRow { id: string, name: string, downloaded: bool, notes: string, voices-count: int }
@@ -85,32 +85,50 @@ component GlyphTile inherits Rectangle {
     Icon { x: (root.width - root.glyph) / 2; y: (root.height - root.glyph) / 2; name: root.icon; size: root.glyph; tint: root.tone; }
 }
 
-component StatChip inherits Rectangle {
-    in property <string> icon;
+component MachineGauge inherits Rectangle {
     in property <string> label;
-    in property <string> value;
+    in property <string> value: "—";
     in property <float> pct: 0;
+    in property <string> level: "none";
+    in property <bool> available: true;
+    in property <float> tick: -1;
     in property <bool> active: false;
     callback clicked();
-    height: 26px; horizontal-stretch: 0; vertical-stretch: 0;
-    width: 77px + chip-label.preferred-width + chip-value.preferred-width;
+    height: 36px; horizontal-stretch: 1; vertical-stretch: 0;
     border-radius: 8px;
-    background: root.active ? Theme.bg-active : (chip-touch.has-hover ? Theme.bg-hover : transparent);
+    background: root.active ? Theme.bg-active : (gauge-touch.has-hover ? Theme.bg-hover : transparent);
     border-color: root.active ? Theme.border-input : transparent; border-width: 1px;
-    HorizontalLayout {
-        padding-left: 7px; padding-right: 7px; spacing: 5px; cross-axis-alignment: center;
-        Icon { name: root.icon; size: 14px; tint: root.pct >= 90 ? Theme.danger : root.pct >= 75 ? Theme.warning : Theme.text-muted; vertical-stretch: 0; }
-        chip-label := Text { text: root.label; color: root.pct >= 90 ? Theme.danger : Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.4px; vertical-alignment: center; }
-        chip-value := Text { text: root.value; color: root.pct >= 90 ? Theme.danger : Theme.text-secondary; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+    VerticalLayout {
+        padding-left: 9px; padding-right: 9px; padding-top: 3px; padding-bottom: 4px; spacing: 4px;
+        HorizontalLayout {
+            spacing: 6px; cross-axis-alignment: center;
+            Text {
+                text: root.label;
+                color: root.level == "severe" ? Theme.danger : Theme.text-muted;
+                font-size: 10.5px; font-weight: 550; vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.value;
+                color: root.level == "severe" ? Theme.danger : root.level == "elevated" ? Theme.warning : Theme.text-primary;
+                font-size: 11.5px; font-weight: 600; vertical-alignment: center;
+                overflow: elide;
+            }
+        }
         Rectangle {
-            width: 34px; height: 4px; border-radius: 2px; background: Theme.track; vertical-stretch: 0;
+            height: 4px; border-radius: 2px; background: Theme.track; vertical-stretch: 0;
             Rectangle {
-                width: max(2px, parent.width * clamp(root.pct, 0.0, 100.0) / 100.0); height: 4px; border-radius: 2px;
-                background: root.pct >= 90 ? Theme.danger : root.pct >= 75 ? Theme.warning : Theme.accent;
+                width: root.available ? max(2px, parent.width * clamp(root.pct, 0.0, 100.0) / 100.0) : 0px;
+                height: 4px; border-radius: 2px;
+                background: root.level == "severe" ? Theme.danger : root.level == "elevated" ? Theme.warning : Theme.accent;
+            }
+            if root.available && root.tick >= 0 && root.tick <= 100: Rectangle {
+                x: min(parent.width - 1px, parent.width * clamp(root.tick, 0.0, 100.0) / 100.0);
+                y: -2px; width: 1px; height: 8px; background: Theme.text-secondary.with-alpha(0.75);
             }
         }
     }
-    chip-touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    gauge-touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 component ProviderCard inherits Rectangle {
@@ -228,11 +246,17 @@ export component MainWindow inherits Window {
     }
     changed page => {
         root.stats-popover-open = false;
+        root.model-menu-open = false;
+        root.effort-menu-open = false;
+        root.model-harness-list-open = false;
         if (root.page == "newagent") {
             root.na-harness-index = root.default-harness-index;
             root.na-model-text = root.default-model-text;
             root.na-effort = root.default-reasoning-effort;
         }
+    }
+    changed model-menu-open => {
+        if (!root.model-menu-open) { root.model-harness-list-open = false; }
     }
     changed auth-dialog-open => {
         if (root.auth-dialog-open) { root.auth-open(root.auth-harness); } else { root.auth-close(); }
@@ -248,6 +272,7 @@ export component MainWindow inherits Window {
     in property <[AgentRow]> agents;
     in property <[HarnessRow]> harnesses;
     in property <[ModelRow]> models;
+    in property <int> model-count: 0;
     in property <[ChatRow]> messages;
     in property <string> selected-agent-id;
     in property <string> selected-agent-name;
@@ -313,20 +338,32 @@ export component MainWindow inherits Window {
     in property <bool> compact-actions: true;
     in property <bool> show-steps: true;
     in property <bool> show-resource-stats: true;
-    in property <string> stat-pss-label: "— / —";
-    in property <float> stat-pss-pct: 0;
-    in property <string> stat-pss-detail: "";
-    in property <string> stat-storage-label: "— / —";
-    in property <float> stat-storage-pct: 0;
-    in property <string> stat-storage-detail: "";
-    in property <string> stat-context-label: "— / —";
-    in property <float> stat-context-pct: 0;
-    in property <string> stat-context-detail: "";
-    in property <string> stat-cpu-label: "— / —";
+    in property <string> stat-cpu-label: "—";
     in property <float> stat-cpu-pct: 0;
     in property <string> stat-cpu-detail: "";
+    in property <string> stat-cpu-level: "none";
+    in property <string> stat-mem-label: "—";
+    in property <float> stat-mem-pct: 0;
+    in property <string> stat-mem-detail: "";
+    in property <string> stat-mem-level: "none";
+    in property <string> stat-disk-label: "—";
+    in property <float> stat-disk-pct: 0;
+    in property <string> stat-disk-detail: "";
+    in property <string> stat-disk-level: "none";
+    in property <string> stat-ctx-label: "—";
+    in property <float> stat-ctx-pct: 0;
+    in property <float> stat-ctx-tick: -1;
+    in property <bool> stat-ctx-available: false;
+    in property <string> stat-ctx-detail: "";
+    in property <string> stat-ctx-level: "none";
+    in property <string> stat-machine-detail: "";
     in property <string> stat-sampled-detail: "";
     in-out property <bool> stats-popover-open: false;
+    in property <bool> context-handoff: true;
+    in-out property <bool> model-harness-list-open: false;
+    in-out property <bool> effort-menu-open: false;
+    in property <bool> models-loading: false;
+    in property <string> models-source-line: "";
     in property <bool> notify-failures: true;
     in property <bool> notify-task-replies: true;
     in property <bool> startup-on: false;
@@ -583,6 +620,18 @@ export component MainWindow inherits Window {
     pure function via-label(v: string) -> string {
         return v == "opentunnel" ? "OpenTunnel" : v == "cloudflare" ? "Cloudflare" : v == "tailscale" ? "Tailscale" : v == "local" ? "Local network" : "Pairing link";
     }
+    pure function effort-label(e: string) -> string {
+        return e == "off" ? "Off" : e == "none" ? "None" : e == "minimal" ? "Minimal" : e == "low" ? "Low"
+            : e == "medium" ? "Medium" : e == "high" ? "High" : e == "xhigh" ? "Extra high"
+            : e == "max" ? "Max" : e == "ultra" ? "Ultra" : e;
+    }
+    pure function effort-desc(e: string) -> string {
+        return e == "off" ? "No extra thinking" : e == "minimal" ? "Fastest, almost no thinking" : e == "low" ? "Quick answers with light reasoning"
+            : e == "medium" ? "Balanced speed and reasoning" : e == "high" ? "Deeper reasoning for harder work"
+            : e == "xhigh" ? "Heavy reasoning for complex tasks" : e == "max" ? "Maximum reasoning budget"
+            : e == "ultra" ? "Extended reasoning budget" : "Model default";
+    }
+    property <bool> has-messages: root.messages.length > 0;
 
     callback agent-selected(string);
     callback send-message(string);
@@ -941,7 +990,7 @@ export component MainWindow inherits Window {
                             Text {
                                 text: (root.selected-harness-name == "" ? "No harness" : root.selected-harness-name)
                                     + " · " + (root.selected-model-label == "" ? "default model" : root.selected-model-label)
-                                    + (root.selected-effort != "" ? " · " + root.selected-effort : "")
+                                    + (root.model-efforts.length > 0 && root.selected-effort != "" ? " · " + root.effort-label(root.selected-effort) : "")
                                     + (root.selected-harness-signed-in ? " · signed in" : " · signed out");
                                 color: Theme.text-muted; font-size: 11.5px; overflow: elide;
                             }
@@ -967,34 +1016,37 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // ----- optional live resource stats (PSS / storage / context / CPU, used / available) -----
+                // ----- T3 Code-style machine load + context strip (live gauges) -----
                 if root.show-resource-stats: Rectangle {
-                    height: 38px; horizontal-stretch: 1; background: Theme.bg-main;
+                    height: 46px; horizontal-stretch: 1; background: Theme.bg-main;
                     Rectangle { x: 0px; y: parent.height - 1px; width: 100%; height: 1px; background: Theme.border-subtle; }
                     HorizontalLayout {
-                        padding-left: 16px; padding-right: 12px; spacing: 5px; cross-axis-alignment: center;
-                        StatChip {
-                            icon: "memory"; label: "PSS"; value: root.stat-pss-label; pct: root.stat-pss-pct; active: root.stats-popover-open;
-                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
+                        padding-left: 12px; padding-right: 8px; spacing: 5px; cross-axis-alignment: center;
+                        MachineGauge {
+                            label: "CPU"; value: root.stat-cpu-label; pct: root.stat-cpu-pct; level: root.stat-cpu-level;
+                            available: root.stat-cpu-label != "—"; active: root.stats-popover-open;
+                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.effort-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
                         }
-                        StatChip {
-                            icon: "storage"; label: "DISK"; value: root.stat-storage-label; pct: root.stat-storage-pct; active: root.stats-popover-open;
-                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
+                        MachineGauge {
+                            label: "Memory"; value: root.stat-mem-label; pct: root.stat-mem-pct; level: root.stat-mem-level;
+                            available: root.stat-mem-label != "—"; active: root.stats-popover-open;
+                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.effort-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
                         }
-                        StatChip {
-                            icon: "chat_bubble"; label: "CTX"; value: root.stat-context-label; pct: root.stat-context-pct; active: root.stats-popover-open;
-                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
+                        MachineGauge {
+                            label: "Disk"; value: root.stat-disk-label; pct: root.stat-disk-pct; level: root.stat-disk-level;
+                            available: root.stat-disk-label != "—"; active: root.stats-popover-open;
+                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.effort-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
                         }
-                        StatChip {
-                            icon: "bolt"; label: "CPU"; value: root.stat-cpu-label; pct: root.stat-cpu-pct; active: root.stats-popover-open;
-                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
+                        MachineGauge {
+                            label: "Context"; value: root.stat-ctx-label; pct: root.stat-ctx-pct; level: root.stat-ctx-level;
+                            available: root.stat-ctx-available; tick: root.stat-ctx-tick; active: root.stats-popover-open;
+                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.effort-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
                         }
-                        Rectangle { horizontal-stretch: 1; }
-                        Text { text: "live"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
-                        Rectangle { width: 5px; height: 5px; border-radius: 3px; background: root.daemon-ok ? Theme.success : Theme.danger; opacity: root.pulse ? 0.35 : 1.0; vertical-stretch: 0; }
-                        AppButton {
-                            label: "Details"; icon-name: "monitoring"; ghost: true; btn-height: 26px; icon-size: 14px; selected: root.stats-popover-open;
-                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
+                        Rectangle { width: 1px; height: 20px; background: Theme.border-subtle; vertical-stretch: 0; }
+                        IconButton {
+                            box: 28px; box-active: root.stats-popover-open;
+                            Icon { name: "monitoring"; size: 17px; tint: root.stats-popover-open ? Theme.accent : Theme.text-muted; }
+                            clicked => { root.stats-popover-open = !root.stats-popover-open; root.model-menu-open = false; root.effort-menu-open = false; root.agent-panel-open = false; root.server-menu-open = false; root.help-open = false; }
                         }
                     }
                 }
@@ -1101,6 +1153,17 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
+                            if msg.role == "handoff": HorizontalLayout {
+                                spacing: 10px; cross-axis-alignment: center; height: 24px; width: 100%;
+                                Rectangle { horizontal-stretch: 1; height: 1px; background: Theme.border-subtle; vertical-stretch: 0; }
+                                HorizontalLayout {
+                                    spacing: 6px; cross-axis-alignment: center; vertical-stretch: 0;
+                                    Icon { name: "swap_horiz"; size: 15px; tint: Theme.accent; vertical-stretch: 0; }
+                                    Text { text: "Context handoff"; color: Theme.text-secondary; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                                    if msg.text != "": Text { text: "· " + msg.text; color: Theme.text-faint; font-size: 11px; vertical-alignment: center; overflow: elide; }
+                                }
+                                Rectangle { horizontal-stretch: 1; height: 1px; background: Theme.border-subtle; vertical-stretch: 0; }
+                            }
                             if msg.role == "system": Rectangle {
                                 border-radius: 12px; background: Theme.danger-soft; border-color: Theme.danger.with-alpha(0.28); border-width: 1px;
                                 HorizontalLayout {
@@ -1137,6 +1200,7 @@ export component MainWindow inherits Window {
                                             }
                                             if msg.text != "": Text { text: msg.text; color: Theme.text-primary; font-size: 14.5px; wrap: word-wrap; width: 100%; }
                                             if msg.text == "" && (msg.status == "running" || msg.status == "pending"): Text { text: "Thinking…"; color: Theme.text-muted; font-size: 13.5px; }
+                                            if msg.usage != "": Text { text: msg.usage; color: Theme.text-faint; font-size: 10.5px; horizontal-stretch: 1; overflow: elide; }
                                             if !root.compact-actions || msg-touch-a.has-hover: HorizontalLayout {
                                                 spacing: 0px;
                                                 IconButton { box: 26px; Icon { name: "play_arrow"; size: 16px; tint: Theme.text-muted; } clicked => { root.speak-message(msg.text); } }
@@ -1221,21 +1285,60 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 padding-left: 8px; padding-right: 8px; padding-bottom: 8px; spacing: 4px; cross-axis-alignment: center;
                                 IconButton { box: 32px; Icon { name: "attach_file"; size: 19px; tint: Theme.text-muted; } clicked => { root.attach-file(); } }
-                                // unified model + effort trigger
+                                // model / provider trigger (T3-style dropdown)
                                 Rectangle {
                                     height: 30px; horizontal-stretch: 0; border-radius: 9px;
-                                    width: min(340px, 6px + 20px + 6px + trig-label.preferred-width + (root.selected-effort != "" ? 6px + trig-effort.preferred-width : 0px) + 6px + 16px + 8px);
-                                    background: model-trigger.has-hover ? Theme.bg-hover : transparent;
+                                    width: min(320px, 6px + 20px + 6px + trig-label.preferred-width + 6px + 16px + 8px);
+                                    background: root.model-menu-open ? Theme.bg-active : (model-trigger.has-hover ? Theme.bg-hover : transparent);
+                                    border-color: root.model-menu-open ? Theme.border-input : transparent; border-width: 1px;
                                     HorizontalLayout {
                                         padding-left: 6px; padding-right: 8px; spacing: 6px; cross-axis-alignment: center;
                                         BrandTile { id: root.selected-harness; box: 20px; glyph: 12px; vertical-stretch: 0; }
                                         trig-label := Text { text: root.selected-model-label == "" ? "Choose model" : root.selected-model-label; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide; }
-                                        trig-effort := Text { text: root.selected-effort == "" ? "" : "· " + root.selected-effort; color: Theme.text-faint; font-size: 12px; vertical-alignment: center; }
+                                        if root.models-loading: Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; opacity: root.pulse ? 0.35 : 1.0; vertical-stretch: 0; }
                                         Icon { name: root.model-menu-open ? "keyboard_arrow_down" : "keyboard_arrow_up"; size: 16px; tint: Theme.text-faint; vertical-stretch: 0; }
                                     }
                                     model-trigger := TouchArea {
                                         mouse-cursor: pointer;
-                                        clicked => { root.model-menu-open = !root.model-menu-open; root.favorites-only = false; root.agent-panel-open = false; root.server-menu-open = false; }
+                                        clicked => {
+                                            if (!root.model-menu-open) {
+                                                root.refresh-models(root.selected-harness);
+                                                root.model-harness-list-open = false;
+                                                root.favorites-only = false;
+                                            }
+                                            root.model-menu-open = !root.model-menu-open;
+                                            root.effort-menu-open = false;
+                                            root.agent-panel-open = false;
+                                            root.server-menu-open = false;
+                                            root.stats-popover-open = false;
+                                        }
+                                    }
+                                }
+                                // thinking / reasoning effort trigger (separate dropdown)
+                                if root.model-efforts.length > 0: Rectangle {
+                                    height: 30px; horizontal-stretch: 0; border-radius: 9px;
+                                    width: 6px + 15px + 5px + eff-trig.preferred-width + 5px + 14px + 6px;
+                                    background: root.effort-menu-open ? Theme.bg-active : (effort-touch.has-hover ? Theme.bg-hover : transparent);
+                                    border-color: root.effort-menu-open ? Theme.border-input : transparent; border-width: 1px;
+                                    HorizontalLayout {
+                                        padding-left: 6px; padding-right: 6px; spacing: 5px; cross-axis-alignment: center;
+                                        Icon {
+                                            name: "psychology"; size: 15px; vertical-stretch: 0;
+                                            tint: root.selected-effort == "high" || root.selected-effort == "xhigh" || root.selected-effort == "max" ? Theme.accent : Theme.text-muted;
+                                        }
+                                        eff-trig := Text { text: root.effort-label(root.selected-effort); color: Theme.text-secondary; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                        Icon { name: root.effort-menu-open ? "keyboard_arrow_down" : "keyboard_arrow_up"; size: 14px; tint: Theme.text-faint; vertical-stretch: 0; }
+                                    }
+                                    effort-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.effort-menu-open = !root.effort-menu-open;
+                                            root.model-menu-open = false;
+                                            root.model-harness-list-open = false;
+                                            root.agent-panel-open = false;
+                                            root.server-menu-open = false;
+                                            root.stats-popover-open = false;
+                                        }
                                     }
                                 }
                                 Rectangle { horizontal-stretch: 1; }
@@ -2033,8 +2136,13 @@ export component MainWindow inherits Window {
                                         }
                                         SettingsDivider { }
                                         SettingsRow {
-                                            label: "Show resource stats"; desc: "Show live PSS memory, storage, context window and CPU usage as used / available above the chat.";
+                                            label: "Show resource stats"; desc: "Show live CPU, memory, disk and provider-reported context window gauges above the chat.";
                                             ToggleSwitch { on: root.show-resource-stats; toggled(v) => { root.settings-set("show_resource_stats", v ? "true" : "false"); } }
+                                        }
+                                        SettingsDivider { }
+                                        SettingsRow {
+                                            label: "Context handoff"; desc: "When switching provider or model, carry a bounded summary of the conversation into the new provider instead of starting fresh.";
+                                            ToggleSwitch { on: root.context-handoff; toggled(v) => { root.settings-set("context_handoff", v ? "true" : "false"); } }
                                         }
                                         SettingsDivider { }
                                         SettingsRow {
@@ -3234,287 +3342,411 @@ export component MainWindow inherits Window {
         }
     }
 
-    // ----- resource usage details popover (T3-style machine load + context) -----
+    // ----- machine load + context details popover (T3 Code-style) -----
     if root.stats-popover-open && root.show-resource-stats: Rectangle {
         x: 0px; y: 0px; width: root.width; height: root.height; background: transparent;
         TouchArea { clicked => { root.stats-popover-open = false; } }
         Rectangle {
-            x: max(76px, root.width - 476px); y: 102px; width: 452px; height: 478px;
+            x: max(76px, root.width - 482px); y: 102px; width: 458px; height: 560px;
             border-radius: 15px; background: Theme.bg-popover; border-color: Theme.border-strong; border-width: 1px; clip: true;
             TouchArea { clicked => { } }
             VerticalLayout {
-                padding: 14px; spacing: 8px;
+                padding: 15px; spacing: 10px;
                 HorizontalLayout {
                     spacing: 9px; cross-axis-alignment: center;
                     GlyphTile { icon: "monitoring"; box: 32px; glyph: 17px; }
                     VerticalLayout {
                         spacing: 1px; horizontal-stretch: 1;
-                        Text { text: "Resource usage"; color: Theme.text-primary; font-size: 14px; font-weight: 700; }
-                        Text { text: "Live machine load & context · used / available"; color: Theme.text-muted; font-size: 11px; }
+                        Text { text: "Machine load & context"; color: Theme.text-primary; font-size: 14px; font-weight: 700; }
+                        Text { text: "Live system gauges · T3 Code-style"; color: Theme.text-muted; font-size: 11px; }
                     }
                     IconButton { box: 28px; Icon { name: "close"; size: 16px; tint: Theme.text-muted; } clicked => { root.stats-popover-open = false; } }
                 }
-                    Rectangle {
-                        border-radius: 10px; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
-                        VerticalLayout {
-                            padding: 10px; spacing: 6px;
-                            HorizontalLayout {
-                                spacing: 7px; cross-axis-alignment: center;
-                                Icon { name: "memory"; size: 15px; tint: root.stat-pss-pct >= 90 ? Theme.danger : root.stat-pss-pct >= 75 ? Theme.warning : Theme.text-muted; vertical-stretch: 0; }
-                                Text { text: "PSS MEMORY"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
-                                Rectangle { horizontal-stretch: 1; }
-                                Text { text: root.stat-pss-label; color: Theme.text-primary; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+
+                // ---- Machine load card ----
+                Rectangle {
+                    border-radius: 11px; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                    VerticalLayout {
+                        padding-left: 12px; padding-right: 12px; padding-top: 10px; padding-bottom: 10px; spacing: 7px;
+                        HorizontalLayout {
+                            spacing: 6px; cross-axis-alignment: center;
+                            Text { text: "MACHINE LOAD"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text {
+                                text: root.stat-cpu-level == "severe" || root.stat-mem-level == "severe" || root.stat-disk-level == "severe" ? "Strained"
+                                    : root.stat-cpu-level == "elevated" || root.stat-mem-level == "elevated" || root.stat-disk-level == "elevated" ? "Busy" : "Healthy";
+                                color: root.stat-cpu-level == "severe" || root.stat-mem-level == "severe" || root.stat-disk-level == "severe" ? Theme.danger
+                                    : root.stat-cpu-level == "elevated" || root.stat-mem-level == "elevated" || root.stat-disk-level == "elevated" ? Theme.warning : Theme.success;
+                                font-size: 10.5px; font-weight: 600; vertical-alignment: center;
                             }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px; cross-axis-alignment: center;
+                            Text { text: "CPU"; color: Theme.text-muted; font-size: 12px; width: 54px; vertical-alignment: center; }
                             Rectangle {
-                                height: 5px; border-radius: 3px; background: Theme.track;
+                                horizontal-stretch: 1; height: 5px; border-radius: 3px; background: Theme.track; vertical-stretch: 0;
                                 Rectangle {
-                                    width: max(2px, parent.width * clamp(root.stat-pss-pct, 0.0, 100.0) / 100.0); height: 5px; border-radius: 3px;
-                                    background: root.stat-pss-pct >= 90 ? Theme.danger : root.stat-pss-pct >= 75 ? Theme.warning : Theme.accent;
+                                    width: root.stat-cpu-label != "—" ? max(2px, parent.width * clamp(root.stat-cpu-pct, 0.0, 100.0) / 100.0) : 0px; height: 5px; border-radius: 3px;
+                                    background: root.stat-cpu-level == "severe" ? Theme.danger : root.stat-cpu-level == "elevated" ? Theme.warning : Theme.accent;
                                 }
                             }
-                            Text { text: root.stat-pss-detail; color: Theme.text-muted; font-size: 11.5px; wrap: word-wrap; }
+                            Text { text: root.stat-cpu-label; color: Theme.text-primary; font-size: 12px; font-weight: 600; width: 128px; horizontal-alignment: right; overflow: elide; }
                         }
-                    }
-                    Rectangle {
-                        border-radius: 10px; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
-                        VerticalLayout {
-                            padding: 10px; spacing: 6px;
-                            HorizontalLayout {
-                                spacing: 7px; cross-axis-alignment: center;
-                                Icon { name: "storage"; size: 15px; tint: root.stat-storage-pct >= 90 ? Theme.danger : root.stat-storage-pct >= 75 ? Theme.warning : Theme.text-muted; vertical-stretch: 0; }
-                                Text { text: "STORAGE"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
-                                Rectangle { horizontal-stretch: 1; }
-                                Text { text: root.stat-storage-label; color: Theme.text-primary; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
-                            }
+                        HorizontalLayout {
+                            spacing: 8px; cross-axis-alignment: center;
+                            Text { text: "Memory"; color: Theme.text-muted; font-size: 12px; width: 54px; vertical-alignment: center; }
                             Rectangle {
-                                height: 5px; border-radius: 3px; background: Theme.track;
+                                horizontal-stretch: 1; height: 5px; border-radius: 3px; background: Theme.track; vertical-stretch: 0;
                                 Rectangle {
-                                    width: max(2px, parent.width * clamp(root.stat-storage-pct, 0.0, 100.0) / 100.0); height: 5px; border-radius: 3px;
-                                    background: root.stat-storage-pct >= 90 ? Theme.danger : root.stat-storage-pct >= 75 ? Theme.warning : Theme.accent;
+                                    width: max(2px, parent.width * clamp(root.stat-mem-pct, 0.0, 100.0) / 100.0); height: 5px; border-radius: 3px;
+                                    background: root.stat-mem-level == "severe" ? Theme.danger : root.stat-mem-level == "elevated" ? Theme.warning : Theme.accent;
                                 }
                             }
-                            Text { text: root.stat-storage-detail; color: Theme.text-muted; font-size: 11.5px; wrap: word-wrap; }
+                            Text { text: root.stat-mem-label; color: Theme.text-primary; font-size: 12px; font-weight: 600; width: 128px; horizontal-alignment: right; overflow: elide; }
                         }
-                    }
-                    Rectangle {
-                        border-radius: 10px; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
-                        VerticalLayout {
-                            padding: 10px; spacing: 6px;
-                            HorizontalLayout {
-                                spacing: 7px; cross-axis-alignment: center;
-                                Icon { name: "chat_bubble"; size: 15px; tint: root.stat-context-pct >= 90 ? Theme.danger : root.stat-context-pct >= 75 ? Theme.warning : Theme.text-muted; vertical-stretch: 0; }
-                                Text { text: "CONTEXT WINDOW"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
-                                Rectangle { horizontal-stretch: 1; }
-                                Text { text: root.stat-context-label; color: Theme.text-primary; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
-                            }
+                        HorizontalLayout {
+                            spacing: 8px; cross-axis-alignment: center;
+                            Text { text: "Disk"; color: Theme.text-muted; font-size: 12px; width: 54px; vertical-alignment: center; }
                             Rectangle {
-                                height: 5px; border-radius: 3px; background: Theme.track;
+                                horizontal-stretch: 1; height: 5px; border-radius: 3px; background: Theme.track; vertical-stretch: 0;
                                 Rectangle {
-                                    width: max(2px, parent.width * clamp(root.stat-context-pct, 0.0, 100.0) / 100.0); height: 5px; border-radius: 3px;
-                                    background: root.stat-context-pct >= 90 ? Theme.danger : root.stat-context-pct >= 75 ? Theme.warning : Theme.accent;
+                                    width: max(2px, parent.width * clamp(root.stat-disk-pct, 0.0, 100.0) / 100.0); height: 5px; border-radius: 3px;
+                                    background: root.stat-disk-level == "severe" ? Theme.danger : root.stat-disk-level == "elevated" ? Theme.warning : Theme.accent;
                                 }
                             }
-                            Text { text: root.stat-context-detail; color: Theme.text-muted; font-size: 11.5px; wrap: word-wrap; }
+                            Text { text: root.stat-disk-label; color: Theme.text-primary; font-size: 12px; font-weight: 600; width: 128px; horizontal-alignment: right; overflow: elide; }
                         }
+                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                        Text { text: root.stat-cpu-detail; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; }
+                        Text { text: root.stat-mem-detail; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; }
+                        Text { text: root.stat-disk-detail; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; }
                     }
-                    Rectangle {
-                        border-radius: 10px; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
-                        VerticalLayout {
-                            padding: 10px; spacing: 6px;
-                            HorizontalLayout {
-                                spacing: 7px; cross-axis-alignment: center;
-                                Icon { name: "bolt"; size: 15px; tint: root.stat-cpu-pct >= 90 ? Theme.danger : root.stat-cpu-pct >= 75 ? Theme.warning : Theme.text-muted; vertical-stretch: 0; }
-                                Text { text: "CPU LOAD"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
-                                Rectangle { horizontal-stretch: 1; }
-                                Text { text: root.stat-cpu-label; color: Theme.text-primary; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                }
+
+                // ---- Context window card ----
+                Rectangle {
+                    border-radius: 11px; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                    VerticalLayout {
+                        padding-left: 12px; padding-right: 12px; padding-top: 10px; padding-bottom: 10px; spacing: 7px;
+                        HorizontalLayout {
+                            spacing: 6px; cross-axis-alignment: center;
+                            Text { text: "CONTEXT WINDOW"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                            Pill {
+                                label: root.stat-ctx-available ? "Provider-reported" : "No usage yet";
+                                tone: root.stat-ctx-available ? Theme.success : Theme.text-muted;
+                                show-dot: true; filled: true;
                             }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px; cross-axis-alignment: center;
+                            Text { text: "Context"; color: Theme.text-muted; font-size: 12px; width: 54px; vertical-alignment: center; }
                             Rectangle {
-                                height: 5px; border-radius: 3px; background: Theme.track;
+                                horizontal-stretch: 1; height: 5px; border-radius: 3px; background: Theme.track; vertical-stretch: 0;
                                 Rectangle {
-                                    width: max(2px, parent.width * clamp(root.stat-cpu-pct, 0.0, 100.0) / 100.0); height: 5px; border-radius: 3px;
-                                    background: root.stat-cpu-pct >= 90 ? Theme.danger : root.stat-cpu-pct >= 75 ? Theme.warning : Theme.accent;
+                                    width: root.stat-ctx-available ? max(2px, parent.width * clamp(root.stat-ctx-pct, 0.0, 100.0) / 100.0) : 0px; height: 5px; border-radius: 3px;
+                                    background: root.stat-ctx-level == "severe" ? Theme.danger : root.stat-ctx-level == "elevated" ? Theme.warning : Theme.accent;
+                                }
+                                if root.stat-ctx-available && root.stat-ctx-tick >= 0 && root.stat-ctx-tick <= 100: Rectangle {
+                                    x: min(parent.width - 1px, parent.width * clamp(root.stat-ctx-tick, 0.0, 100.0) / 100.0);
+                                    y: -2px; width: 1px; height: 9px; background: Theme.text-secondary.with-alpha(0.75);
                                 }
                             }
-                            Text { text: root.stat-cpu-detail; color: Theme.text-muted; font-size: 11.5px; wrap: word-wrap; }
+                            Text { text: root.stat-ctx-label; color: root.stat-ctx-level == "severe" ? Theme.danger : root.stat-ctx-level == "elevated" ? Theme.warning : Theme.text-primary; font-size: 12px; font-weight: 600; width: 128px; horizontal-alignment: right; overflow: elide; }
                         }
+                        Text { text: root.stat-ctx-detail; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; }
                     }
+                }
+
+                // ---- OpenBot process card ----
+                Rectangle {
+                    border-radius: 11px; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                    VerticalLayout {
+                        padding-left: 12px; padding-right: 12px; padding-top: 10px; padding-bottom: 10px; spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 6px; cross-axis-alignment: center;
+                            Text { text: "OPENBOT ALT PROCESSES"; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                            Icon { name: "memory"; size: 14px; tint: Theme.text-faint; vertical-stretch: 0; }
+                        }
+                        Text { text: root.stat-machine-detail; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; }
+                    }
+                }
+
                 Rectangle { height: 1px; background: Theme.border-subtle; }
                 HorizontalLayout {
                     spacing: 6px; cross-axis-alignment: center;
                     Icon { name: "info"; size: 13px; tint: Theme.text-faint; vertical-stretch: 0; }
                     Text { text: root.stat-sampled-detail; color: Theme.text-faint; font-size: 10.5px; horizontal-stretch: 1; overflow: elide; }
-                    Text { text: "Toggle in Settings → General"; color: Theme.text-faint; font-size: 10.5px; }
+                    Text { text: "Settings → General"; color: Theme.text-faint; font-size: 10.5px; }
                 }
             }
         }
     }
 
-    // ----- T3 Code-style docked model + reasoning effort picker -----
+    // ----- thinking / reasoning effort dropdown (composer) -----
+    if root.effort-menu-open: Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height; background: transparent;
+        TouchArea { clicked => { root.effort-menu-open = false; } }
+        Rectangle {
+            x: clamp(76px, (root.width + (root.sidebar-shown ? 364px : 64px)) / 2 - 300px, root.width - 320px);
+            y: max(76px, root.height - 142px - min(430px, 58px + root.model-efforts.length * 44px));
+            width: 248px; height: min(430px, 58px + root.model-efforts.length * 44px);
+            border-radius: 13px; background: Theme.bg-popover; border-color: Theme.border-strong; border-width: 1px; clip: true;
+            TouchArea { clicked => { } }
+            VerticalLayout {
+                padding-left: 8px; padding-right: 8px; padding-top: 9px; padding-bottom: 9px; spacing: 3px;
+                HorizontalLayout {
+                    padding-left: 4px; padding-right: 4px; padding-bottom: 4px; spacing: 6px; cross-axis-alignment: center;
+                    Icon { name: "psychology"; size: 15px; tint: Theme.accent; vertical-stretch: 0; }
+                    Text { text: "Thinking"; color: Theme.text-primary; font-size: 12.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: root.selected-model-label; color: Theme.text-faint; font-size: 10.5px; vertical-alignment: center; overflow: elide; width: 110px; horizontal-alignment: right; }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 2px; alignment: start;
+                        for e in root.model-efforts: Rectangle {
+                            height: 40px; border-radius: 9px;
+                            background: root.selected-effort == e ? Theme.accent-soft : (eff-row-touch.has-hover ? Theme.bg-hover : transparent);
+                            border-color: root.selected-effort == e ? Theme.accent-border : transparent; border-width: 1px;
+                            HorizontalLayout {
+                                padding-left: 9px; padding-right: 8px; spacing: 8px; cross-axis-alignment: center;
+                                VerticalLayout {
+                                    spacing: 0px; horizontal-stretch: 1;
+                                    Text { text: root.effort-label(e); color: root.selected-effort == e ? Theme.text-primary : Theme.text-secondary; font-size: 12.5px; font-weight: root.selected-effort == e ? 700 : 550; }
+                                    Text { text: root.effort-desc(e); color: Theme.text-faint; font-size: 10.5px; overflow: elide; }
+                                }
+                                if root.selected-effort == e: Icon { name: "check"; size: 16px; tint: Theme.accent; vertical-stretch: 0; }
+                            }
+                            eff-row-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.selected-effort = e; root.set-agent-effort(e); root.effort-menu-open = false; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ----- T3 Code-style provider + model + thinking picker -----
     if root.model-menu-open: Rectangle {
         x: 0px; y: 0px; width: root.width; height: root.height; background: transparent;
-        TouchArea { clicked => { root.model-menu-open = false; } }
+        TouchArea { clicked => { root.model-menu-open = false; root.model-harness-list-open = false; } }
         Rectangle {
-            x: max(76px, (root.width - 720px) / 2 + 18px); y: max(66px, root.height - 616px);
-            width: 720px; height: 500px; border-radius: 16px;
+            x: clamp(72px, (root.width + (root.sidebar-shown ? 364px : 64px)) / 2 - 330px, root.width - 348px);
+            y: max(68px, root.height - 576px);
+            width: 660px; height: 476px; border-radius: 16px;
             background: Theme.bg-popover; border-color: Theme.border-strong; border-width: 1px; clip: true;
             TouchArea { clicked => { } }
             HorizontalLayout {
                 spacing: 0px;
-                // provider rail
-                Rectangle {
-                    width: 60px; background: Theme.bg-sidebar;
-                    Rectangle { x: parent.width - 1px; width: 1px; height: 100%; background: Theme.border-subtle; }
-                    VerticalLayout {
-                        padding-left: 8px; padding-right: 8px; padding-top: 10px; padding-bottom: 10px; spacing: 5px;
+                // ---------- left column: provider dropdown + model dropdown ----------
+                VerticalLayout {
+                    horizontal-stretch: 1; spacing: 0px; min-width: 0px;
+                    // provider selector (harness dropdown)
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px; padding-top: 10px; padding-bottom: 2px; vertical-stretch: 0;
+                        Rectangle {
+                        horizontal-stretch: 1; height: 58px; border-radius: 12px;
+                        background: root.model-harness-list-open ? Theme.bg-selected : (harness-trig.has-hover ? Theme.bg-hover : Theme.bg-input);
+                        border-color: root.model-harness-list-open ? Theme.border-input : Theme.border-subtle; border-width: 1px;
+                        HorizontalLayout {
+                            padding-left: 9px; padding-right: 9px; spacing: 9px; cross-axis-alignment: center;
+                            BrandTile { id: root.selected-harness; box: 32px; glyph: 18px; vertical-stretch: 0; }
+                            VerticalLayout {
+                                spacing: 1px; horizontal-stretch: 1; min-width: 0px;
+                                Text { text: "PROVIDER"; color: Theme.text-faint; font-size: 9px; font-weight: 700; letter-spacing: 0.6px; }
+                                Text { text: root.selected-harness-name == "" ? "Choose a provider" : root.selected-harness-name; color: Theme.text-primary; font-size: 13.5px; font-weight: 700; overflow: elide; }
+                                Text {
+                                    text: (root.harness-ver-line == "" ? root.selected-harness-auth-label : root.harness-ver-line + " · " + root.selected-harness-auth-label);
+                                    color: Theme.text-muted; font-size: 10.5px; overflow: elide;
+                                }
+                            }
+                            Pill {
+                                label: root.selected-harness-signed-in ? "Signed in" : "Signed out";
+                                tone: root.selected-harness-signed-in ? Theme.success : Theme.warning;
+                                show-dot: true; filled: true;
+                            }
+                            Icon { name: root.model-harness-list-open ? "keyboard_arrow_up" : "keyboard_arrow_down"; size: 20px; tint: Theme.text-muted; vertical-stretch: 0; }
+                        }
+                        harness-trig := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.model-harness-list-open = !root.model-harness-list-open; }
+                        }
+                        }
+                    }
+                    if root.model-harness-list-open: VerticalLayout {
+                        vertical-stretch: 1; spacing: 0px;
+                        HorizontalLayout {
+                            padding-left: 14px; padding-right: 12px; padding-bottom: 6px; spacing: 6px; cross-axis-alignment: center;
+                            Eyebrow { text: "SWITCH PROVIDER"; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: root.harnesses.length + (root.harnesses.length == 1 ? " provider" : " providers"); color: Theme.text-faint; font-size: 10.5px; vertical-alignment: center; }
+                        }
                         ScrollView {
                             vertical-stretch: 1;
                             VerticalLayout {
-                                spacing: 4px; alignment: start;
+                                padding-left: 8px; padding-right: 8px; padding-bottom: 10px; spacing: 2px; alignment: start;
                                 for h in root.harnesses: Rectangle {
-                                    width: 44px; height: 42px; border-radius: 11px; vertical-stretch: 0;
-                                    background: root.selected-harness == h.id ? Theme.bg-active : (mp-touch.has-hover ? Theme.bg-hover : transparent);
+                                    height: 44px; border-radius: 10px;
+                                    background: root.selected-harness == h.id ? Theme.bg-selected : (hrow-touch.has-hover ? Theme.bg-hover : transparent);
                                     border-color: root.selected-harness == h.id ? Theme.border-input : transparent; border-width: 1px;
-                                    BrandTile { x: 8px; y: 7px; id: h.id; box: 28px; glyph: 16px; }
-                                    Rectangle {
-                                        x: 30px; y: 27px; width: 9px; height: 9px; border-radius: 5px;
-                                        background: h.signed-in ? Theme.success : (h.installed ? Theme.text-faint : Theme.track);
-                                        border-color: Theme.bg-sidebar; border-width: 1.5px;
-                                    }
-                                    if h.update: Rectangle { x: 4px; y: 4px; width: 7px; height: 7px; border-radius: 4px; background: Theme.warning; }
-                                    mp-touch := TouchArea { mouse-cursor: pointer; clicked => { root.set-agent-harness(h.id); root.model-query = ""; } }
-                                }
-                            }
-                        }
-                        IconButton {
-                            box: 40px; box-active: root.favorites-only;
-                            Icon { name: "star"; size: 19px; filled: root.favorites-only; tint: root.favorites-only ? Theme.warning : Theme.text-muted; }
-                            clicked => { root.favorites-only = !root.favorites-only; }
-                        }
-                        IconButton {
-                            box: 40px;
-                            Icon { name: "storefront"; size: 19px; tint: Theme.text-muted; }
-                            clicked => { root.model-menu-open = false; root.page = "providers"; }
-                        }
-                    }
-                }
-                // models column
-                VerticalLayout {
-                    horizontal-stretch: 1; spacing: 0px;
-                    HorizontalLayout {
-                        padding-left: 14px; padding-right: 10px; padding-top: 12px; padding-bottom: 8px; spacing: 9px; cross-axis-alignment: center;
-                        BrandTile { id: root.selected-harness; box: 32px; glyph: 18px; vertical-stretch: 0; }
-                        VerticalLayout {
-                            spacing: 0px; horizontal-stretch: 1;
-                            Text { text: root.selected-harness-name == "" ? "Provider" : root.selected-harness-name; color: Theme.text-primary; font-size: 15px; font-weight: 700; overflow: elide; }
-                            Text { text: root.harness-ver-line == "" ? root.selected-harness-auth-label : root.harness-ver-line; color: Theme.text-muted; font-size: 11px; overflow: elide; }
-                        }
-                        Pill {
-                            label: root.selected-harness-signed-in ? "Signed in" : "Signed out";
-                            tone: root.selected-harness-signed-in ? Theme.success : Theme.warning;
-                            show-dot: true; filled: true;
-                        }
-                        AppButton {
-                            label: root.selected-harness-signed-in ? "Account" : "Sign in";
-                            icon-name: root.selected-harness-signed-in ? "key" : "login";
-                            primary: !root.selected-harness-signed-in; btn-height: 28px; icon-size: 15px;
-                            clicked => { root.model-menu-open = false; root.auth-harness = root.selected-harness; root.auth-dialog-open = true; }
-                        }
-                    }
-                    HorizontalLayout {
-                        padding-left: 12px; padding-right: 12px; spacing: 8px; vertical-stretch: 0;
-                        Rectangle {
-                            horizontal-stretch: 1; height: 34px; border-radius: 9px; background: Theme.bg-input; border-color: mp-search.has-focus ? Theme.accent-border : Theme.border-subtle; border-width: 1px;
-                            HorizontalLayout {
-                                padding-left: 9px; padding-right: 4px; spacing: 7px; cross-axis-alignment: center;
-                                Icon { name: "search"; size: 16px; tint: Theme.text-faint; vertical-stretch: 0; }
-                                Rectangle {
-                                    horizontal-stretch: 1; min-width: 0px; height: 100%;
-                                    if root.model-query == "": Text { x: 1px; y: 8px; text: "Search models"; color: Theme.text-faint; font-size: 13px; }
-                                    mp-search := TextInput { width: 100%; height: 100%; text: root.model-query; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true; edited => { root.model-query = self.text; } }
-                                }
-                                if root.model-query != "": IconButton { box: 24px; Icon { name: "close"; size: 14px; tint: Theme.text-muted; } clicked => { root.model-query = ""; } }
-                            }
-                        }
-                        AppButton {
-                            label: "Favorites"; icon-name: "star"; btn-height: 34px; icon-size: 15px; selected: root.favorites-only;
-                            clicked => { root.favorites-only = !root.favorites-only; }
-                        }
-                    }
-                    HorizontalLayout {
-                        padding-left: 14px; padding-right: 12px; padding-top: 10px; padding-bottom: 4px; spacing: 6px; vertical-stretch: 0;
-                        Eyebrow { text: "MODELS"; vertical-alignment: center; }
-                        Text { text: root.models.length + (root.models.length == 1 ? " model" : " models"); color: Theme.text-faint; font-size: 10.5px; vertical-alignment: center; horizontal-stretch: 1; }
-                        if root.selected-model-meta != "": Text { text: root.selected-model-meta; color: Theme.text-faint; font-size: 10.5px; vertical-alignment: center; overflow: elide; }
-                    }
-                    ScrollView {
-                        vertical-stretch: 1; min-height: 140px;
-                        VerticalLayout {
-                            padding-left: 8px; padding-right: 8px; padding-top: 2px; padding-bottom: 8px; spacing: 2px; alignment: start;
-                            for m in root.models: Rectangle {
-                                height: 46px; border-radius: 10px;
-                                background: (root.selected-model == m.id || (root.selected-model == "" && root.selected-model-label == m.label)) ? Theme.bg-selected : (mrow-touch.has-hover ? Theme.bg-hover : transparent);
-                                border-color: (root.selected-model == m.id || (root.selected-model == "" && root.selected-model-label == m.label)) ? Theme.border-input : transparent; border-width: 1px;
-                                HorizontalLayout {
-                                    padding-left: 8px; padding-right: 4px; spacing: 9px; cross-axis-alignment: center;
-                                    BrandTile { id: m.harness == "" ? root.selected-harness : m.harness; box: 24px; glyph: 14px; vertical-stretch: 0; }
-                                    VerticalLayout {
-                                        spacing: 1px; horizontal-stretch: 1;
-                                        HorizontalLayout { spacing: 6px; cross-axis-alignment: center;
-                                            Text { text: m.label == "" ? m.id : m.label; color: Theme.text-primary; font-size: 13px; font-weight: (root.selected-model == m.id || (root.selected-model == "" && root.selected-model-label == m.label)) ? 700 : 550; overflow: elide; horizontal-stretch: 1; }
-                                            if m.vision: Tag { label: "vision"; tone: Theme.link; }
-                                            if m.is-default: Tag { label: "default"; tone: Theme.success; }
-                                            if m.is-free: Tag { label: "free"; tone: Theme.success; }
+                                    HorizontalLayout {
+                                        padding-left: 8px; padding-right: 8px; spacing: 9px; cross-axis-alignment: center;
+                                        BrandTile { id: h.id; box: 26px; glyph: 15px; vertical-stretch: 0; }
+                                        VerticalLayout {
+                                            spacing: 0px; horizontal-stretch: 1; min-width: 0px;
+                                            HorizontalLayout { spacing: 6px; cross-axis-alignment: center;
+                                                Text { text: h.name; color: Theme.text-primary; font-size: 12.5px; font-weight: 600; overflow: elide; }
+                                                if h.signed-in: Tag { label: "signed in"; tone: Theme.success; }
+                                                if !h.installed: Tag { label: "not installed"; tone: Theme.text-faint; }
+                                            }
+                                            Text {
+                                                text: h.signed-in ? (h.account == "" ? "Ready" : h.account) : (h.description == "" ? (h.installed ? "Sign in to use live models" : "Not installed") : h.description);
+                                                color: Theme.text-faint; font-size: 10.5px; overflow: elide;
+                                            }
                                         }
-                                        Text { text: m.meta == "" ? m.id : m.meta; color: Theme.text-faint; font-size: 10.5px; overflow: elide; }
+                                        if root.selected-harness == h.id: Icon { name: "check"; size: 16px; tint: Theme.accent; vertical-stretch: 0; }
                                     }
-                                    IconButton {
-                                        box: 28px;
-                                        Icon { name: "star"; size: 16px; filled: m.favorite; tint: m.favorite ? Theme.warning : Theme.text-faint; }
-                                        clicked => { root.toggle-favorite(m.harness, m.id); }
+                                    hrow-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.set-agent-harness(h.id);
+                                            root.model-harness-list-open = false;
+                                            root.model-query = "";
+                                            root.refresh-models(h.id);
+                                        }
                                     }
-                                    if root.selected-model == m.id || (root.selected-model == "" && root.selected-model-label == m.label): Icon { name: "check_circle"; size: 17px; tint: Theme.accent; vertical-stretch: 0; }
-                                }
-                                mrow-touch := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.set-agent-model(m.id); if (m.effort-count == 0) { root.model-menu-open = false; } }
-                                }
-                            }
-                            if root.models.length == 0: VerticalLayout {
-                                padding: 22px; spacing: 6px; alignment: center; cross-axis-alignment: center;
-                                Icon { name: "search"; size: 24px; tint: Theme.text-faint; horizontal-stretch: 0; }
-                                Text {
-                                    text: root.favorites-only ? "No favourite models for this provider yet. Tap a star to save one."
-                                        : root.selected-harness-signed-in ? "No models returned yet — refresh the provider catalog."
-                                        : "Sign in or save an API key to load live models for this provider.";
-                                    color: Theme.text-muted; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; width: 100%;
                                 }
                             }
                         }
                     }
-                    Rectangle {
-                        height: 44px; border-color: Theme.border-subtle; border-width: 0px;
-                        Rectangle { x: 0px; y: 0px; width: 100%; height: 1px; background: Theme.border-subtle; }
+                    if !root.model-harness-list-open: VerticalLayout {
+                        vertical-stretch: 1; spacing: 0px;
                         HorizontalLayout {
-                            padding-left: 14px; padding-right: 10px; spacing: 8px; cross-axis-alignment: center;
-                            Text { text: root.selected-agent-name == "" ? "No agent selected" : "For " + root.selected-agent-name; color: Theme.text-muted; font-size: 11.5px; overflow: elide; horizontal-stretch: 1; }
-                            AppButton { label: "Manage providers"; icon-name: "storefront"; ghost: true; btn-height: 28px; icon-size: 15px; clicked => { root.model-menu-open = false; root.page = "providers"; } }
+                            padding-left: 12px; padding-right: 10px; spacing: 7px; vertical-stretch: 0;
+                            Rectangle {
+                                horizontal-stretch: 1; height: 34px; border-radius: 9px; background: Theme.bg-input; border-color: mp-search.has-focus ? Theme.accent-border : Theme.border-subtle; border-width: 1px;
+                                HorizontalLayout {
+                                    padding-left: 9px; padding-right: 4px; spacing: 7px; cross-axis-alignment: center;
+                                    Icon { name: "search"; size: 16px; tint: Theme.text-faint; vertical-stretch: 0; }
+                                    Rectangle {
+                                        horizontal-stretch: 1; min-width: 0px; height: 100%;
+                                        if root.model-query == "": Text { x: 1px; y: 8px; text: "Search models"; color: Theme.text-faint; font-size: 13px; }
+                                        mp-search := TextInput { width: 100%; height: 100%; text: root.model-query; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true; edited => { root.model-query = self.text; } }
+                                    }
+                                    if root.model-query != "": IconButton { box: 24px; Icon { name: "close"; size: 14px; tint: Theme.text-muted; } clicked => { root.model-query = ""; } }
+                                }
+                            }
+                            IconButton {
+                                box: 34px;
+                                Icon { name: "refresh"; size: 17px; tint: root.models-loading ? Theme.accent : Theme.text-muted; }
+                                clicked => { root.refresh-models(root.selected-harness); }
+                            }
+                            IconButton {
+                                box: 34px; box-active: root.favorites-only;
+                                Icon { name: "star"; size: 17px; filled: root.favorites-only; tint: root.favorites-only ? Theme.warning : Theme.text-muted; }
+                                clicked => { root.favorites-only = !root.favorites-only; }
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 14px; padding-right: 10px; padding-top: 8px; padding-bottom: 4px; spacing: 6px; vertical-stretch: 0;
+                            Eyebrow { text: "MODELS"; vertical-alignment: center; }
+                            Text {
+                                text: root.models-loading ? "Refreshing live catalogue…" : (root.model-count + (root.model-count == 1 ? " model" : " models") + (root.models-source-line == "" ? "" : " · " + root.models-source-line));
+                                color: root.models-loading ? Theme.accent : Theme.text-faint; font-size: 10.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                            }
+                            AppButton {
+                                label: root.selected-harness-signed-in ? "Account" : "Sign in";
+                                icon-name: root.selected-harness-signed-in ? "key" : "login";
+                                primary: !root.selected-harness-signed-in; btn-height: 26px; icon-size: 13px;
+                                clicked => { root.model-menu-open = false; root.model-harness-list-open = false; root.auth-harness = root.selected-harness; root.auth-dialog-open = true; }
+                            }
+                        }
+                        ScrollView {
+                            vertical-stretch: 1; min-height: 140px;
+                            VerticalLayout {
+                                padding-left: 8px; padding-right: 8px; padding-top: 2px; padding-bottom: 8px; spacing: 2px; alignment: start;
+                                for m in root.models: Rectangle {
+                                    height: m.is-header ? 26px : 48px;
+                                    border-radius: m.is-header ? 0px : 10px;
+                                    background: m.is-header ? transparent : ((root.selected-model == m.id || (root.selected-model == "" && root.selected-model-label == m.label)) ? Theme.bg-selected : (mrow-touch.has-hover ? Theme.bg-hover : transparent));
+                                    border-color: m.is-header ? transparent : ((root.selected-model == m.id || (root.selected-model == "" && root.selected-model-label == m.label)) ? Theme.border-input : transparent); border-width: m.is-header ? 0px : 1px;
+                                    if m.is-header: HorizontalLayout {
+                                        padding-left: 10px; padding-right: 8px; cross-axis-alignment: center; spacing: 6px;
+                                        Text { text: m.label; color: Theme.text-faint; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; vertical-alignment: center; }
+                                        Rectangle { horizontal-stretch: 1; height: 1px; background: Theme.border-subtle; vertical-stretch: 0; }
+                                    }
+                                    if !m.is-header: HorizontalLayout {
+                                        padding-left: 8px; padding-right: 4px; spacing: 9px; cross-axis-alignment: center;
+                                        BrandTile { id: m.harness == "" ? root.selected-harness : m.harness; box: 24px; glyph: 14px; vertical-stretch: 0; }
+                                        VerticalLayout {
+                                            spacing: 1px; horizontal-stretch: 1; min-width: 0px;
+                                            HorizontalLayout { spacing: 6px; cross-axis-alignment: center;
+                                                Text { text: m.label == "" ? m.id : m.label; color: Theme.text-primary; font-size: 13px; font-weight: (root.selected-model == m.id || (root.selected-model == "" && root.selected-model-label == m.label)) ? 700 : 550; overflow: elide; horizontal-stretch: 1; }
+                                                if m.vision: Tag { label: "vision"; tone: Theme.link; }
+                                                if m.is-default: Tag { label: "default"; tone: Theme.success; }
+                                                if m.is-free: Tag { label: "free"; tone: Theme.success; }
+                                            }
+                                            Text { text: m.meta == "" ? m.id : m.meta; color: Theme.text-faint; font-size: 10.5px; overflow: elide; }
+                                        }
+                                        IconButton {
+                                            box: 28px;
+                                            Icon { name: "star"; size: 16px; filled: m.favorite; tint: m.favorite ? Theme.warning : Theme.text-faint; }
+                                            clicked => { root.toggle-favorite(m.harness, m.id); }
+                                        }
+                                        if root.selected-model == m.id || (root.selected-model == "" && root.selected-model-label == m.label): Icon { name: "check_circle"; size: 17px; tint: Theme.accent; vertical-stretch: 0; }
+                                    }
+                                    mrow-touch := TouchArea {
+                                        enabled: !m.is-header;
+                                        mouse-cursor: pointer;
+                                        clicked => { if !m.is-header { root.set-agent-model(m.id); if (m.effort-count == 0) { root.model-menu-open = false; } } }
+                                    }
+                                }
+                                if root.model-count == 0: VerticalLayout {
+                                    padding: 22px; spacing: 6px; alignment: center; cross-axis-alignment: center;
+                                    Icon { name: "search"; size: 24px; tint: Theme.text-faint; horizontal-stretch: 0; }
+                                    Text {
+                                        text: root.models-loading ? "Fetching the live model catalogue for this provider…"
+                                            : root.favorites-only ? "No favourite models for this provider yet. Tap a star to save one."
+                                            : root.selected-harness-signed-in ? "No models returned yet — refresh the provider catalogue."
+                                            : "Sign in or save an API key to load live models for this provider.";
+                                        color: Theme.text-muted; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; width: 100%;
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            height: 44px; border-color: Theme.border-subtle; border-width: 0px;
+                            Rectangle { x: 0px; y: 0px; width: 100%; height: 1px; background: Theme.border-subtle; }
+                            HorizontalLayout {
+                                padding-left: 12px; padding-right: 8px; spacing: 8px; cross-axis-alignment: center;
+                                Icon { name: "swap_horiz"; size: 15px; tint: root.has-messages && root.context-handoff ? Theme.accent : Theme.text-faint; vertical-stretch: 0; }
+                                Text {
+                                    text: root.has-messages
+                                        ? (root.context-handoff ? "Context handoff stays on when switching providers." : "Context handoff is off — new provider starts fresh.")
+                                        : "Everything starts fresh in this conversation.";
+                                    color: Theme.text-muted; font-size: 11px; horizontal-stretch: 1; overflow: elide;
+                                }
+                                AppButton { label: "Providers"; icon-name: "storefront"; ghost: true; btn-height: 28px; icon-size: 14px; clicked => { root.model-menu-open = false; root.page = "providers"; } }
+                            }
                         }
                     }
                 }
-                // effort column
+                // ---------- right column: thinking / reasoning effort ----------
                 Rectangle {
-                    width: 206px; background: Theme.bg-sidebar;
+                    width: 218px; background: Theme.bg-sidebar;
                     Rectangle { x: 0px; y: 0px; width: 1px; height: 100%; background: Theme.border-subtle; }
                     VerticalLayout {
                         padding-left: 13px; padding-right: 11px; padding-top: 14px; padding-bottom: 12px; spacing: 7px;
                         HorizontalLayout {
                             spacing: 6px;
-                            Eyebrow { text: "REASONING"; vertical-alignment: center; horizontal-stretch: 1; }
+                            Eyebrow { text: "THINKING"; vertical-alignment: center; horizontal-stretch: 1; }
                             Icon { name: "psychology"; size: 16px; tint: Theme.text-muted; vertical-stretch: 0; }
                         }
                         Text { text: root.selected-model-label == "" ? "No model selected" : root.selected-model-label; color: Theme.text-primary; font-size: 14px; font-weight: 700; overflow: elide; }
                         Text {
-                            text: root.model-efforts-configurable && root.model-efforts.length > 0 ? "Pick how deeply this model should reason before replying." : root.model-efforts.length > 0 ? "This model has a fixed reasoning effort." : "This model has no reasoning effort levels.";
+                            text: root.model-efforts-configurable && root.model-efforts.length > 0 ? "Pick how deeply this model reasons before replying."
+                                : root.model-efforts.length > 0 ? "This model exposes a fixed reasoning level."
+                                : "This model has no configurable thinking levels.";
                             color: Theme.text-faint; font-size: 11.5px; wrap: word-wrap;
                         }
                         if root.model-efforts.length > 0: ScrollView {
@@ -3522,13 +3754,16 @@ export component MainWindow inherits Window {
                             VerticalLayout {
                                 spacing: 3px; alignment: start;
                                 for e in root.model-efforts: Rectangle {
-                                    height: 36px; border-radius: 9px;
+                                    height: 42px; border-radius: 9px;
                                     background: root.selected-effort == e ? Theme.accent-soft : (eff-touch.has-hover ? Theme.bg-hover : transparent);
                                     border-color: root.selected-effort == e ? Theme.accent-border : transparent; border-width: 1px;
                                     HorizontalLayout {
                                         padding-left: 9px; padding-right: 8px; spacing: 7px; cross-axis-alignment: center;
-                                        Icon { name: "bolt"; size: 15px; tint: root.selected-effort == e ? Theme.accent : Theme.text-faint; vertical-stretch: 0; }
-                                        Text { text: e; color: root.selected-effort == e ? Theme.text-primary : Theme.text-secondary; font-size: 13px; font-weight: root.selected-effort == e ? 700 : 500; vertical-alignment: center; horizontal-stretch: 1; }
+                                        VerticalLayout {
+                                            spacing: 0px; horizontal-stretch: 1;
+                                            Text { text: root.effort-label(e); color: root.selected-effort == e ? Theme.text-primary : Theme.text-secondary; font-size: 12.5px; font-weight: root.selected-effort == e ? 700 : 500; }
+                                            Text { text: root.effort-desc(e); color: Theme.text-faint; font-size: 10px; overflow: elide; }
+                                        }
                                         if root.selected-effort == e: Icon { name: "check"; size: 16px; tint: Theme.accent; vertical-stretch: 0; }
                                     }
                                     eff-touch := TouchArea {
@@ -3540,8 +3775,11 @@ export component MainWindow inherits Window {
                         }
                         if root.model-efforts.length == 0: Rectangle { vertical-stretch: 1; }
                         Rectangle { height: 1px; background: Theme.border-subtle; }
-                        Text { text: root.selected-effort == "" ? "No effort set" : "Current effort · " + root.selected-effort; color: Theme.text-faint; font-size: 11px; }
-                        Text { text: "Applied to this agent and reused for the next message."; color: Theme.text-faint; font-size: 10.5px; wrap: word-wrap; }
+                        Text {
+                            text: root.model-efforts.length == 0 ? "No thinking level for this model" : (root.selected-effort == "" ? "No thinking level set" : "Current · " + root.effort-label(root.selected-effort));
+                            color: Theme.text-secondary; font-size: 11px; font-weight: 600; overflow: elide;
+                        }
+                        Text { text: "Applied to the next message and saved on this agent."; color: Theme.text-faint; font-size: 10.5px; wrap: word-wrap; }
                     }
                 }
             }
@@ -3636,7 +3874,7 @@ export component MainWindow inherits Window {
                                     VerticalLayout {
                                         spacing: 1px; horizontal-stretch: 1;
                                         Text { text: root.selected-harness-name == "" ? root.agent-edit-harness-name : root.selected-harness-name; color: Theme.text-primary; font-size: 13.5px; font-weight: 600; overflow: elide; }
-                                        Text { text: root.selected-model-label + (root.selected-effort != "" ? " · " + root.selected-effort : ""); color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                                        Text { text: root.selected-model-label + (root.model-efforts.length > 0 && root.selected-effort != "" ? " · " + root.effort-label(root.selected-effort) : ""); color: Theme.text-muted; font-size: 12px; overflow: elide; }
                                     }
                                     AppButton { label: "Change"; icon-name: "swap_horiz"; btn-height: 30px; icon-size: 15px; clicked => { root.agent-panel-open = false; root.model-menu-open = true; root.favorites-only = false; } }
                                 }

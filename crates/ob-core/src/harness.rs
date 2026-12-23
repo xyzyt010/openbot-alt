@@ -360,6 +360,8 @@ pub struct ModelInfo {
     #[serde(default)]
     pub max_output: Option<u64>,
     #[serde(default)]
+    pub auto_compact_threshold: Option<u64>,
+    #[serde(default)]
     pub reasoning_efforts: Vec<String>,
     #[serde(default)]
     pub default_reasoning_effort: String,
@@ -382,6 +384,10 @@ pub struct CatalogModel {
     pub reasoning_efforts: Vec<String>,
     pub default_effort: String,
     pub is_default: bool,
+    pub context_window: Option<u64>,
+    pub max_output: Option<u64>,
+    pub auto_compact_threshold: Option<u64>,
+    pub vision: bool,
 }
 
 pub fn runtimes_dir() -> PathBuf { crate::data_dir().join("runtimes") }
@@ -678,7 +684,7 @@ pub fn base_model(id: &str, harness: &str, source: &str) -> ModelInfo {
     ModelInfo {
         harness_id: harness.into(), id: id.into(), name: pretty_model_name(id), provider,
         is_free, source: source.into(), fetched_at: now_ts(),
-        description: String::new(), context_window: None, max_output: None,
+        description: String::new(), context_window: None, max_output: None, auto_compact_threshold: None,
         reasoning_efforts: Vec::new(), default_reasoning_effort: "medium".into(),
         reasoning_effort_configurable: true, vision: false, is_default: false,
     }
@@ -718,17 +724,17 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
             mk("claude-opus-4-1", "Claude Opus 4.1", "Previous generation Claude Opus model.", "high", &["low", "medium", "high"], None),
         ],
         "opencode" => vec![
-            mk("opencode/big-pickle", "Big Pickle", "Free OpenCode model.", "medium", &["medium"], Some((1_000_000, 131_072))),
-            mk("opencode/deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free", "Free OpenCode model.", "low", &["low", "high", "max"], Some((1_000_000, 131_072))),
-            mk("opencode/flint-v1.1-free", "Flint V1.1 Free", "Free OpenCode model.", "medium", &["low", "medium", "high", "xhigh", "max"], None),
-            mk("opencode/hy4-flash-free", "HY4 Flash Free", "Free OpenCode model.", "medium", &["low", "medium", "high"], None),
-            mk("opencode/iceman-free", "Iceman Free", "Free OpenCode model.", "medium", &["medium"], None),
-            mk("opencode/mimo-v2.6-flash-free", "MiMo V2.6 Flash Free", "Free OpenCode model.", "medium", &["low", "medium", "high"], None),
-            mk("opencode/muse-ember-1.1-free", "Muse Ember 1.1 Free", "Free OpenCode model.", "medium", &["low", "medium", "high", "xhigh", "max"], Some((1_000_000, 270_000))),
-            mk("opencode/nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free", "Free OpenCode model.", "medium", &["low", "medium", "high"], None),
-            mk("opencode/nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free", "Free OpenCode vision model.", "medium", &["low", "medium", "high"], None),
-            mk("opencode/subq-savant-1.4-free", "SubQ Savant 1.4 Free", "Free OpenCode model.", "medium", &["low", "medium", "high"], None),
-            mk("opencode/beam-free", "Beam Free", "Free OpenCode model.", "medium", &["low", "medium", "high", "xhigh", "max"], None),
+            mk("opencode/big-pickle", "Big Pickle", "Free OpenCode model.", "medium", &[], Some((200_000, 32_000))),
+            mk("opencode/deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free", "Free OpenCode model.", "high", &["low", "high", "max"], Some((200_000, 32_000))),
+            mk("opencode/flint-v1.1-free", "Flint V1.1 Free", "Free OpenCode model.", "medium", &[], Some((262_144, 262_144))),
+            mk("opencode/hy4-flash-free", "HY4 Flash Free", "Free OpenCode model.", "high", &["none", "high"], Some((1_048_576, 65_536))),
+            mk("opencode/iceman-free", "Iceman Free", "Free OpenCode model.", "medium", &[], Some((262_144, 131_072))),
+            mk("opencode/mimo-v2.6-flash-free", "MiMo V2.6 Flash Free", "Free OpenCode model.", "medium", &[], Some((200_000, 32_000))),
+            mk("opencode/muse-ember-1.1-free", "Muse Ember 1.1 Free", "Free OpenCode model.", "medium", &["minimal", "low", "medium", "high", "xhigh", "max"], Some((1_048_576, 270_000))),
+            mk("opencode/nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free", "Free OpenCode model.", "medium", &[], Some((262_144, 262_144))),
+            mk("opencode/nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free", "Free OpenCode vision model.", "medium", &[], Some((1_048_576, 131_072))),
+            mk("opencode/subq-savant-1.4-free", "SubQ Savant 1.4 Free", "Free OpenCode model.", "medium", &[], Some((4_194_304, 4_194_304))),
+            mk("opencode/beam-free", "Beam Free", "Free OpenCode model.", "medium", &[], None),
         ],
         "grok" => vec![
             mk("grok-4.7", "Grok 4.7", "Latest Grok coding model.", "medium", &["low", "medium", "high"], Some((256_000, 32_000))),
@@ -787,6 +793,171 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
     out
 }
 
+/// Cached models.dev catalogue (context windows, max output, modalities,
+/// reasoning flags for OpenCode / OpenRouter / Pi models). Refreshed daily.
+async fn modelsdev_catalog() -> Option<serde_json::Value> {
+    let cache = crate::data_dir().join("cache").join("models-dev.json");
+    let fresh = cache.metadata().ok().and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok()).map(|e| e.as_secs() < 86_400).unwrap_or(false);
+    if fresh {
+        if let Ok(s) = std::fs::read_to_string(&cache) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) { return Some(v); }
+        }
+    }
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).user_agent("openbot-alt").build().ok()?;
+    match client.get("https://models.dev/api.json").send().await {
+        Ok(r) if r.status().is_success() => {
+            if let Ok(v) = r.json::<serde_json::Value>().await {
+                if let Some(d) = cache.parent() { let _ = std::fs::create_dir_all(d); }
+                let _ = std::fs::write(&cache, serde_json::to_string(&v).unwrap_or_default());
+                return Some(v);
+            }
+            None
+        }
+        _ => std::fs::read_to_string(&cache).ok().and_then(|s| serde_json::from_str(&s).ok()),
+    }
+}
+
+fn apply_modelsdev_entry(m: &mut ModelInfo, meta: &serde_json::Value, harness: &str) {
+    if let Some(name) = meta.get("name").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        m.name = name.to_string();
+    }
+    if let Some(desc) = meta.get("description").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        if m.description.is_empty() { m.description = desc.to_string(); }
+    }
+    if let Some(ctx) = meta.pointer("/limit/context").and_then(|v| v.as_u64()).filter(|v| *v > 0) {
+        m.context_window = Some(ctx);
+    }
+    if let Some(out) = meta.pointer("/limit/output").and_then(|v| v.as_u64()).filter(|v| *v > 0) {
+        m.max_output = Some(out);
+    }
+    if let Some(mods) = meta.pointer("/modalities/input").and_then(|v| v.as_array()) {
+        if mods.iter().any(|x| x.as_str() == Some("image")) { m.vision = true; }
+    }
+    // Exact reasoning options from models.dev when present (`reasoning_options`
+    // lists the variant/effort values a model actually accepts). For OpenCode
+    // these map directly to `model#variant`; never advertise unsupported
+    // variants (OpenCode rejects them with "Variant unavailable").
+    let mut option_values: Vec<String> = Vec::new();
+    if let Some(opts) = meta.get("reasoning_options").and_then(|v| v.as_array()) {
+        for opt in opts {
+            if let Some(values) = opt.get("values").and_then(|v| v.as_array()) {
+                for v in values {
+                    if let Some(s) = v.as_str() {
+                        let s = s.trim().to_lowercase();
+                        if !s.is_empty() && !option_values.contains(&s) { option_values.push(s); }
+                    }
+                }
+            }
+        }
+    }
+    let reasoning = meta.get("reasoning").and_then(|v| v.as_bool()).unwrap_or(!option_values.is_empty());
+    if harness == "opencode" {
+        if !option_values.is_empty() {
+            m.reasoning_efforts = option_values.clone();
+            m.default_reasoning_effort = if option_values.iter().any(|v| v == "medium") { "medium".into() }
+                else if option_values.iter().any(|v| v == "high") { "high".into() }
+                else if option_values.iter().any(|v| v == "low") { "low".into() }
+                else { option_values[0].clone() };
+            m.reasoning_effort_configurable = option_values.len() > 1;
+        } else {
+            // Reasoning happens inside the model, but OpenCode exposes no
+            // selectable variant for it (e.g. big-pickle, flint).
+            m.reasoning_efforts.clear();
+            m.reasoning_effort_configurable = false;
+        }
+    } else if harness == "pi" {
+        if reasoning {
+            if m.reasoning_efforts.is_empty() {
+                m.reasoning_efforts = vec!["off".into(), "minimal".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()];
+                m.default_reasoning_effort = "medium".into();
+                m.reasoning_effort_configurable = true;
+            }
+        } else {
+            m.reasoning_efforts.clear();
+            m.reasoning_effort_configurable = false;
+        }
+    }
+}
+
+fn modelsdev_enrich(models: &mut [ModelInfo], catalog: &serde_json::Value, fill_all: bool) {
+    for m in models.iter_mut() {
+        let mut provider = m.provider.clone().unwrap_or_default();
+        let mut key = m.id.clone();
+        if provider.is_empty() {
+            if let Some((p, rest)) = key.split_once('/') {
+                provider = p.to_string();
+                key = rest.to_string();
+            }
+        }
+        // Strip the provider prefix from catalogue ids (opencode/<model>,
+        // openrouter/<subprovider>/<model>, …). models.dev keys are provider-scoped.
+        if let Some(rest) = key.strip_prefix(&format!("{provider}/")) {
+            key = rest.to_string();
+        }
+        let entry = catalog.get(&provider).and_then(|p| p.get("models")).and_then(|ms| ms.as_object())
+            .and_then(|obj| obj.get(&key).or_else(|| {
+                // OpenRouter ids sometimes carry a leading "~" alias marker.
+                key.strip_prefix('~').and_then(|k| obj.get(k))
+            }));
+        if let Some(meta) = entry {
+            let h = m.harness_id.clone();
+            if fill_all || m.name.is_empty() || m.name == m.id {
+                apply_modelsdev_entry(m, meta, &h);
+            } else {
+                // Only fill fields the harness itself did not report.
+                let mut tmp = m.clone();
+                apply_modelsdev_entry(&mut tmp, meta, &h);
+                if m.context_window.is_none() { m.context_window = tmp.context_window; }
+                if m.max_output.is_none() { m.max_output = tmp.max_output; }
+                if !m.vision { m.vision = tmp.vision; }
+                if m.description.is_empty() { m.description = tmp.description; }
+                if m.name.is_empty() || m.name == m.id { m.name = tmp.name; }
+            }
+        }
+        // Always expose a sub-provider for grouped dropdowns.
+        if m.provider.is_none() {
+            if let Some((p, _)) = m.id.split_once('/') { m.provider = Some(p.to_string()); }
+        }
+    }
+}
+
+async fn anthropic_models(key: &str) -> anyhow::Result<Vec<ModelInfo>> {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build()?;
+    let resp = client.get("https://api.anthropic.com/v1/models?limit=100")
+        .header("x-api-key", key)
+        .header("anthropic-version", "2023-06-01")
+        .send().await?;
+    if !resp.status().is_success() { anyhow::bail!("anthropic models HTTP {}", resp.status()); }
+    let v: serde_json::Value = resp.json().await?;
+    let ts = now_ts();
+    let mut out = Vec::new();
+    if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
+        for item in arr {
+            let id = item.get("id").and_then(|x| x.as_str()).unwrap_or("").trim();
+            if id.is_empty() { continue; }
+            let mut m = base_model(id, "claude", "live:anthropic /v1/models");
+            if let Some(n) = item.get("display_name").and_then(|x| x.as_str()) {
+                if !n.trim().is_empty() { m.name = n.to_string(); }
+            }
+            m.provider = Some("anthropic".into());
+            let lower = id.to_lowercase();
+            let (efforts, def) = if lower.contains("haiku") {
+                (vec!["low", "medium", "high"], "medium")
+            } else {
+                (vec!["low", "medium", "high", "xhigh", "max"], "high")
+            };
+            m.reasoning_efforts = efforts.iter().map(|s| s.to_string()).collect();
+            m.default_reasoning_effort = def.into();
+            m.reasoning_effort_configurable = true;
+            if lower.ends_with("[1m]") { m.context_window = Some(1_000_000); }
+            m.fetched_at = ts;
+            out.push(m);
+        }
+    }
+    Ok(out)
+}
+
 impl HarnessRegistry {
     /// Pull the model catalogue LIVE from the harness (never hard-coded first).
     pub async fn live_models(&self, id: &str) -> Vec<ModelInfo> {
@@ -805,10 +976,34 @@ impl HarnessRegistry {
                                 if line.is_empty() || line.starts_with("Warning:") || line.starts_with("Error") { continue; }
                                 if !line.contains('/') { continue; }
                                 let mut m = base_model(line, id, "live:cli `opencode models`");
-                                m.reasoning_efforts = if m.is_free { vec!["low".into(), "medium".into(), "high".into()] } else { vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()] };
-                                m.default_reasoning_effort = "medium".into();
+                                m.provider = Some(line.split('/').next().unwrap_or("opencode").to_string());
+                                // Exact variant/effort options are filled from models.dev below.
+                                m.reasoning_efforts = Vec::new();
+                                m.reasoning_effort_configurable = false;
                                 m.fetched_at = ts;
                                 models.push(m);
+                            }
+                        }
+                        if !models.is_empty() {
+                            if let Some(cat) = modelsdev_catalog().await {
+                                modelsdev_enrich(&mut models, &cat, true);
+                                for m in &mut models {
+                                    m.source = "live:cli `opencode models` + models.dev".into();
+                                }
+                            }
+                        } else {
+                            // Fall back to models.dev's OpenCode catalogue when the CLI
+                            // cannot enumerate (e.g. offline config init failures).
+                            if let Some(cat) = modelsdev_catalog().await {
+                                if let Some(entries) = cat.get("opencode").and_then(|p| p.get("models")).and_then(|m| m.as_object()) {
+                                    for (mid, meta) in entries {
+                                        let mut m = base_model(&format!("opencode/{mid}"), id, "live:models.dev opencode");
+                                        m.provider = Some("opencode".into());
+                                        apply_modelsdev_entry(&mut m, meta, id);
+                                        m.fetched_at = ts;
+                                        models.push(m);
+                                    }
+                                }
                             }
                         }
                     }
@@ -825,6 +1020,10 @@ impl HarnessRegistry {
                                 if !m.reasoning_efforts.is_empty() { mi.reasoning_efforts = m.reasoning_efforts; }
                                 if !m.default_effort.is_empty() { mi.default_reasoning_effort = m.default_effort; }
                                 mi.reasoning_effort_configurable = mi.reasoning_efforts.len() > 1;
+                                mi.context_window = m.context_window;
+                                mi.max_output = m.max_output;
+                                mi.auto_compact_threshold = m.auto_compact_threshold;
+                                mi.vision = m.vision;
                                 mi.fetched_at = ts;
                                 models.push(mi);
                             }
@@ -834,7 +1033,13 @@ impl HarnessRegistry {
             }
             "pi" | "deepseek" | "openrouter" | "inception" => {
                 let provider = if id == "pi" { None } else { Some(id) };
-                models.extend(pi_models(provider).await);
+                let mut list = pi_models(provider).await;
+                if matches!(id, "pi" | "openrouter") {
+                    if let Some(cat) = modelsdev_catalog().await {
+                        modelsdev_enrich(&mut list, &cat, true);
+                    }
+                }
+                models.extend(list);
             }
             "muse" => {
                 // Muse MSP model/list — fall back to curated when the binary is
@@ -846,10 +1051,26 @@ impl HarnessRegistry {
                                 let mut mi = base_model(&m.id, id, "live:muse model/list");
                                 mi.name = if m.name.is_empty() { mi.name } else { m.name };
                                 if !m.reasoning_efforts.is_empty() { mi.reasoning_efforts = m.reasoning_efforts; }
+                                mi.context_window = m.context_window;
+                                mi.max_output = m.max_output;
+                                mi.auto_compact_threshold = m.auto_compact_threshold;
+                                mi.vision = m.vision;
                                 mi.fetched_at = ts;
                                 models.push(mi);
                             }
                         }
+                    }
+                }
+            }
+            "claude" => {
+                // Claude Code has no offline model-list command. When an Anthropic
+                // API key is saved, fetch /v1/models directly; otherwise keep the
+                // curated manifest (still real model metadata, never prompt estimates).
+                if let Some(key) = crate::secrets::SecretStore::open().get("claude")
+                    .or_else(|| std::env::var("ANTHROPIC_API_KEY").ok().filter(|s| !s.is_empty()))
+                {
+                    if let Ok(list) = anthropic_models(&key).await {
+                        models.extend(list);
                     }
                 }
             }
@@ -865,15 +1086,19 @@ impl HarnessRegistry {
                             let (args, env) = crate::auth::acp_launch_args(def, &bin);
                             if let Ok(list) = crate::acp::acp_probe_models(&bin, &args, &env, Duration::from_secs(20)).await {
                                 for m in list {
-                                    let mut mi = base_model(&m.id, id, "live:acp session/new");
-                                    if !m.name.is_empty() { mi.name = m.name; }
-                                    mi.description = m.description;
-                                    if !m.reasoning_efforts.is_empty() { mi.reasoning_efforts = m.reasoning_efforts; }
-                                    if !m.default_effort.is_empty() { mi.default_reasoning_effort = m.default_effort; }
-                                    mi.reasoning_effort_configurable = mi.reasoning_efforts.len() > 1;
-                                    mi.fetched_at = ts;
-                                    models.push(mi);
-                                }
+                                let mut mi = base_model(&m.id, id, "live:acp session/new");
+                                if !m.name.is_empty() { mi.name = m.name; }
+                                mi.description = m.description;
+                                if !m.reasoning_efforts.is_empty() { mi.reasoning_efforts = m.reasoning_efforts; }
+                                if !m.default_effort.is_empty() { mi.default_reasoning_effort = m.default_effort; }
+                                mi.reasoning_effort_configurable = mi.reasoning_efforts.len() > 1;
+                                mi.context_window = m.context_window;
+                                mi.max_output = m.max_output;
+                                mi.auto_compact_threshold = m.auto_compact_threshold;
+                                mi.vision = m.vision;
+                                mi.fetched_at = ts;
+                                models.push(mi);
+                            }
                             }
                         }
                     }
@@ -937,13 +1162,14 @@ async fn pi_models(only_provider: Option<&str>) -> Vec<ModelInfo> {
         m.max_output = max_out;
         m.vision = vision;
         if thinking {
-            m.reasoning_efforts = vec!["off".into(), "minimal".into(), "low".into(), "medium".into(), "high".into()];
+            m.reasoning_efforts = vec!["off".into(), "minimal".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()];
             m.default_reasoning_effort = "medium".into();
             m.reasoning_effort_configurable = true;
         } else {
             m.reasoning_efforts = Vec::new();
             m.reasoning_effort_configurable = false;
         }
+        m.provider = Some(provider.to_string());
         m.fetched_at = ts;
         models.push(m);
     }
@@ -1201,5 +1427,32 @@ mod tests {
         assert_eq!(harness_def("gemini").map(|d| d.id), Some("antigravity"));
         assert_eq!(harness_def("claude-code").map(|d| d.id), Some("claude"));
         assert_eq!(harness_def("deepseek").map(|d| d.cli_provider), Some(Some("pi")));
+    }
+
+    #[test]
+    fn reasoning_options_map_to_open_code_efforts() {
+        let mut m = base_model("opencode/deepseek-v4.1-flash-free", "opencode", "live");
+        let meta = serde_json::json!({
+            "name": "DeepSeek V4.1 Flash 1214 Free",
+            "reasoning": true,
+            "reasoning_options": [{"type": "toggle"}, {"type": "effort", "values": ["low", "high", "max"]}],
+            "limit": {"context": 200000, "output": 32000},
+            "modalities": {"input": ["text", "image"]}
+        });
+        apply_modelsdev_entry(&mut m, &meta, "opencode");
+        assert_eq!(m.reasoning_efforts, vec!["low", "high", "max"]);
+        assert_eq!(m.default_reasoning_effort, "high");
+        assert_eq!(m.context_window, Some(200_000));
+        assert_eq!(m.max_output, Some(32_000));
+        assert!(m.vision);
+        let mut m2 = base_model("opencode/big-pickle", "opencode", "live");
+        let meta2 = serde_json::json!({
+            "name": "Big Pickle", "reasoning": true, "reasoning_options": [],
+            "limit": {"context": 200000, "output": 32000}
+        });
+        apply_modelsdev_entry(&mut m2, &meta2, "opencode");
+        assert!(m2.reasoning_efforts.is_empty());
+        assert!(!m2.reasoning_effort_configurable);
+        assert_eq!(m2.context_window, Some(200_000));
     }
 }

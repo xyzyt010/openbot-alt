@@ -21,11 +21,16 @@ client `POST /api/pair {code}` → token (stored SHA-256-hashed daemon-side).
 | `GET /api/notch` | dynamic-island presentation (failed>working>waiting>idle) |
 | `GET /api/tunnels`, `POST /api/tunnels/cloudflare/start|stop` | Cloudflare/Tailscale status + quick/named tunnel |
 | `POST /api/tunnels/opentunnel/start|stop|install` | OpenTunnel blind-TLS pairing transport (managed CLI, status/URL in `/api/tunnels`) |
-| `GET /api/stats?agent_id=…&context_limit=…` | live PSS memory / limit, storage used/total, context estimate/window, CPU used/available cores |
+| `GET /api/stats?agent_id=…&context_limit=…` | T3 Code-style machine load (CPU %, memory used/total, disk used/total, PSI pressure levels), OpenBot PSS/RSS/process CPU breakdown, and provider-reported context snapshot (`context_available`, used/limit/remaining/pct, input/cached/cache-write/output/reasoning, cost, auto-compact threshold, source/model). `context_limit` only merges fetched model metadata when the provider did not report a window; never estimates. |
+| `POST /api/shutdown` | authenticated graceful daemon shutdown (tray "Quit OpenBot Alt") |
 | `GET /api/stt/status`, `POST /api/stt/download`, `POST /api/stt/transcribe` | local Cohere STT (WAV upload → transcript) |
 | `WS /ws?token=…` | push events: `message.delta/done/failed/queued`, `agent.state`, `harness.update`, `tunnel.update`, `stt.download/status`; client may send `{"kind":"dictation.transcript","agent_id":…,"text":…}` |
 
 Message lifecycle: `pending` (queued, persisted) → `running` → `done|failed`.
+Assistant turns create a persisted `running` placeholder that receives
+streamed deltas (~280 ms flush), then final text + provider `usage` or is
+replaced by a `system` failure card. `role: "handoff"` messages mark provider
+context handoffs. `usage` snapshots are provider-reported only (no estimates).
 The orchestration worker drains each agent's FIFO queue in order; a restart
 re-enqueues persisted `pending` messages (crash-safe).
 
@@ -33,10 +38,14 @@ re-enqueues persisted `pending` messages (crash-safe).
 
 - Config: `$XDG_CONFIG_HOME/openbot-alt/config.json` (directories crate) —
   bind/port, user-id subdomain, tunnel mode, STT auto-download, background/tray.
-- Data: `$XDG_DATA_HOME/openbot-alt/` — `state.json` (agents, messages,
-  queues, token hashes; atomic-rename writes), `workspaces/<agent-id>/`,
-  `runtimes/<harness>/bin/…` (managed CLIs), `models/cohere-transcribe-2.0-nano/`
-  (q4f16 ONNX + tokenizer), `gui-token.txt`, `cloudflared/config.yml`.
+- Data: `$XDG_DATA_HOME/openbot-alt/` — `state.json` (agents, messages with
+  per-message `usage`, queues, token hashes; atomic-rename writes),
+  `usage/<agent-id>.json` (latest real provider token snapshot),
+  `sessions/<agent-id>.json` (native provider session + handoff history),
+  `cache/models-dev.json` (daily models.dev metadata cache),
+  `workspaces/<agent-id>/`, `runtimes/<harness>/bin/…` (managed CLIs),
+  `models/cohere-transcribe-2.0-nano/` (q4f16 ONNX + tokenizer),
+  `gui-token.txt`, `cloudflared/config.yml`.
 - Windows equivalents resolve via `directories::ProjectDirs`
   (`%APPDATA%`/`%LOCALAPPDATA%` under `run.openbot-alt`).
 

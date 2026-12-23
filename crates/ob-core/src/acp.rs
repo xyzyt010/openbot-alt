@@ -58,7 +58,18 @@ pub async fn codex_model_list_rich(bin: &Path) -> anyhow::Result<Vec<CatalogMode
             }
             let default_effort = m.get("defaultReasoningEffort").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let is_default = m.get("isDefault").and_then(|x| x.as_bool()).unwrap_or(false);
-            out.push(CatalogModel { id, name, description, reasoning_efforts: efforts, default_effort, is_default });
+            let context_window = m.get("contextWindow").and_then(|x| x.as_u64())
+                .or_else(|| m.get("context_window").and_then(|x| x.as_u64()))
+                .or_else(|| m.pointer("/modelInfo/contextWindow").and_then(|x| x.as_u64()));
+            let max_output = m.get("maxOutputTokens").and_then(|x| x.as_u64())
+                .or_else(|| m.get("maxTokens").and_then(|x| x.as_u64()))
+                .or_else(|| m.get("max_output_tokens").and_then(|x| x.as_u64()));
+            let auto_compact_threshold = m.get("autoCompactTokenLimit").and_then(|x| x.as_u64())
+                .or_else(|| m.get("autoCompactThreshold").and_then(|x| x.as_u64()));
+            let vision = m.get("vision").and_then(|x| x.as_bool())
+                .or_else(|| m.pointer("/modalities/input").and_then(|x| x.as_array()).map(|a| a.iter().any(|v| v.as_str() == Some("image"))))
+                .unwrap_or(false);
+            out.push(CatalogModel { id, name, description, reasoning_efforts: efforts, default_effort, is_default, context_window, max_output, auto_compact_threshold, vision });
         }
         cursor = resp.pointer("/result/nextCursor").and_then(|c| c.as_str()).map(|s| s.to_string());
         if cursor.is_none() { break; }
@@ -164,7 +175,18 @@ pub fn parse_acp_models(resp: &Value) -> Vec<CatalogModel> {
                     .or_else(|| meta.and_then(|mm| mm.get("defaultReasoningEffort")).and_then(|x| x.as_str()))
                     .unwrap_or("").to_string();
                 let is_default = m.get("isDefault").and_then(|x| x.as_bool()).unwrap_or(false);
-                out.push(CatalogModel { id, name, description, reasoning_efforts: efforts, default_effort, is_default });
+                let context_window = m.get("contextWindow").and_then(|x| x.as_u64())
+                    .or_else(|| m.get("context_window").and_then(|x| x.as_u64()))
+                    .or_else(|| meta.and_then(|mm| mm.get("contextWindow").or_else(|| mm.get("context_window"))).and_then(|x| x.as_u64()));
+                let max_output = m.get("maxOutputTokens").and_then(|x| x.as_u64())
+                    .or_else(|| m.get("maxTokens").and_then(|x| x.as_u64()))
+                    .or_else(|| meta.and_then(|mm| mm.get("maxOutputTokens").or_else(|| mm.get("maxTokens"))).and_then(|x| x.as_u64()));
+                let auto_compact_threshold = m.get("autoCompactTokenLimit").and_then(|x| x.as_u64())
+                    .or_else(|| meta.and_then(|mm| mm.get("autoCompactTokenLimit")).and_then(|x| x.as_u64()));
+                let vision = m.get("vision").and_then(|x| x.as_bool())
+                    .or_else(|| meta.and_then(|mm| mm.get("vision")).and_then(|x| x.as_bool()))
+                    .unwrap_or(false);
+                out.push(CatalogModel { id, name, description, reasoning_efforts: efforts, default_effort, is_default, context_window, max_output, auto_compact_threshold, vision });
             }
             if !out.is_empty() { return out; }
         }
@@ -222,11 +244,61 @@ pub async fn acp_prompt(
     acp_prompt_env(bin, &args_owned, &[], cwd, prompt, model, &mut on_delta).await
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AcpPromptResult {
+    pub text: String,
+    pub session_id: Option<String>,
+    pub usage: Option<crate::usage::TokenUsage>,
+}
+
+fn parse_acp_usage(result: &Value, session_id: &str) -> Option<crate::usage::TokenUsage> {
+    let u = result.get("usage").filter(|u| u.is_object())?;
+    let num = |keys: &[&str]| -> u64 {
+        for k in keys {
+            if let Some(n) = u.get(*k).and_then(|x| x.as_u64().or_else(|| x.as_f64().map(|f| f.round() as u64))) { return n; }
+        }
+        0
+    };
+    let input = num(&["inputTokens", "input_tokens"]);
+    let cached_read = num(&["cachedReadTokens", "cached_read_tokens", "cacheReadTokens", "cachedInputTokens"]);
+    let cached_write = num(&["cachedWriteTokens", "cached_write_tokens", "cacheWriteTokens"]);
+    let output = num(&["outputTokens", "output_tokens"]);
+    let thought = num(&["thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_output_tokens"]);
+    let total = num(&["totalTokens", "total_tokens"]);
+    let input_all = input + cached_read + cached_write;
+    let used = if total > 0 { total } else { input_all + output };
+    if used == 0 && input_all == 0 && output == 0 { return None; }
+    Some(crate::usage::TokenUsage {
+        used_tokens: used,
+        input_tokens: input_all,
+        cached_input_tokens: cached_read,
+        cache_creation_tokens: cached_write,
+        output_tokens: output,
+        reasoning_output_tokens: thought.min(output.max(thought)),
+        total_tokens: input_all + output,
+        source: "acp".into(),
+        session_id: if session_id.is_empty() { None } else { Some(session_id.to_string()) },
+        updated_at: chrono::Utc::now().timestamp(),
+        available: true,
+        report_status: "complete".into(),
+        ..Default::default()
+    })
+}
+
 /// Run one prompt through an ACP harness with env, streaming text deltas.
 pub async fn acp_prompt_env(
     bin: &Path, args: &[String], env: &[(String, String)], cwd: &Path, prompt: &str,
-    model: Option<&str>, mut on_delta: impl FnMut(&str) + Send,
+    model: Option<&str>, on_delta: impl FnMut(&str) + Send,
 ) -> anyhow::Result<String> {
+    Ok(acp_prompt_env_full(bin, args, env, cwd, prompt, model, on_delta).await?.text)
+}
+
+/// Run one prompt through an ACP harness, returning text, session id and
+/// provider-reported token usage alongside streamed deltas.
+pub async fn acp_prompt_env_full(
+    bin: &Path, args: &[String], env: &[(String, String)], cwd: &Path, prompt: &str,
+    model: Option<&str>, mut on_delta: impl FnMut(&str) + Send,
+) -> anyhow::Result<AcpPromptResult> {
     let mut cmd = Command::new(bin);
     cmd.args(args).current_dir(cwd);
     for (k, v) in env { cmd.env(k, v); }
@@ -290,6 +362,7 @@ pub async fn acp_prompt_env(
     let mut full = String::new();
     let mut line = String::new();
     let permission_auto_ok = true;
+    let mut final_usage: Option<crate::usage::TokenUsage> = None;
     loop {
         line.clear();
         let n = tokio::time::timeout(Duration::from_secs(900), reader.read_line(&mut line)).await
@@ -311,6 +384,12 @@ pub async fn acp_prompt_env(
                 }
                 if full.is_empty() { anyhow::bail!("ACP prompt error: {t}"); }
             }
+            if let Some(res) = v.get("result") {
+                final_usage = parse_acp_usage(res, &session_id);
+                if let Some(t) = res.get("output").and_then(|x| x.as_str()).or_else(|| res.get("text").and_then(|x| x.as_str())) {
+                    if full.is_empty() && !t.is_empty() { full.push_str(t); on_delta(t); }
+                }
+            }
             break;
         }
         if let Some(upd) = v.get("params").and_then(|p| p.get("update")) {
@@ -321,6 +400,7 @@ pub async fn acp_prompt_env(
             if let Some(t) = res.get("output").and_then(|x| x.as_str()).or_else(|| res.get("text").and_then(|x| x.as_str())) {
                 if full.is_empty() && !t.is_empty() { full.push_str(t); on_delta(t); }
             }
+            if final_usage.is_none() { final_usage = parse_acp_usage(res, &session_id); }
         }
         // server->client request
         if let Some(method) = v.get("method").and_then(|m| m.as_str()) {
@@ -347,7 +427,11 @@ pub async fn acp_prompt_env(
             anyhow::bail!("ACP harness produced no output: {}", err.trim().chars().take(400).collect::<String>());
         }
     }
-    Ok(full)
+    Ok(AcpPromptResult {
+        text: full,
+        session_id: if session_id.is_empty() { None } else { Some(session_id) },
+        usage: final_usage,
+    })
 }
 
 fn permission_option(v: &Value) -> Value {

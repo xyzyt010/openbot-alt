@@ -127,9 +127,11 @@ export component AppTray inherits SystemTrayIcon {
     tooltip: "OpenBot Alt";
     callback show-window();
     callback quit-app();
+    callback quit-all();
     Menu {
-        MenuItem { title: "Open OpenBot Alt"; activated => { show-window(); } }
+        MenuItem { title: "Show GUI"; activated => { show-window(); } }
         MenuItem { title: "Quit GUI (daemon keeps running)"; activated => { quit-app(); } }
+        MenuItem { title: "Quit OpenBot Alt (GUI and daemon)"; activated => { quit-all(); } }
     }
 }
 

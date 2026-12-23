@@ -48,11 +48,14 @@ fn default_agent_effort() -> String { "medium".into() }
 pub struct ChatMessage {
     pub id: String,
     pub agent_id: String,
-    pub role: String, // user|assistant|system|tool
+    pub role: String, // user|assistant|system|handoff|tool
     pub text: String,
     pub ts: i64,
     /// pending|running|done|failed|cancelled (user messages in FIFO queue)
     pub status: String,
+    /// Provider-reported token usage for this assistant turn (when available).
+    #[serde(default)]
+    pub usage: Option<crate::usage::TokenUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

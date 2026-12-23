@@ -1,61 +1,99 @@
-//! Live resource telemetry for the optional stats bar (T3 Code-style machine
-//! load + context window): PSS memory of OpenBot Alt processes vs the memory
-//! limit, filesystem storage used/total, estimated context tokens/window and
-//! CPU used/available cores. All sampling is local and dependency-light.
+//! Live machine load + context telemetry, matching T3 Code's Machine load and
+//! Context window cards: CPU utilization %, memory used/total, disk used/total,
+//! PSI-based pressure levels and the provider-reported context window.
+//!
+//! Every value is sampled locally; context usage comes only from real
+//! provider-reported token counters (see `crate::usage`). Nothing is estimated
+//! from prompt text and there is no guessed context limit.
 
-use crate::protocol::{Agent, ChatMessage};
+use crate::protocol::Agent;
+use crate::usage::TokenUsage;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
-/// Used when a model does not advertise its context window.
-pub const DEFAULT_CONTEXT_LIMIT_TOKENS: u64 = 128_000;
+const GIB: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ResourceStats {
-    /// Sum of PSS (proportional set size) across OpenBot Alt processes.
-    pub pss_bytes: u64,
-    /// Sum of RSS across the same processes.
-    pub rss_bytes: u64,
-    pub process_count: u32,
-    /// Memory limit for the "x / y" gauge: cgroup memory.max if finite, else host RAM.
+    pub sampled_at: i64,
+
+    // ---- Machine load (T3 Code: CPU %, Memory used/total, Disk used/total) ----
+    /// Host/cgroup CPU utilization percent (0..100); `None` until the second
+    /// sample (same behaviour as T3 Code's first frame).
+    pub cpu_utilization: Option<f32>,
+    pub cpu_count: u32,
+    pub total_memory_bytes: u64,
+    pub available_memory_bytes: u64,
+    pub used_memory_bytes: u64,
+    /// Cgroup `memory.max` when finite, otherwise host RAM.
     pub memory_limit_bytes: u64,
-    /// "cgroup" | "host"
     pub memory_limit_source: String,
-    pub memory_total_bytes: u64,
-    pub memory_available_bytes: u64,
-    pub memory_used_bytes: u64,
     pub storage_path: String,
     pub storage_used_bytes: u64,
     pub storage_total_bytes: u64,
     pub storage_available_bytes: u64,
-    pub context_used_tokens: u64,
-    pub context_limit_tokens: u64,
-    /// True while context tokens are estimated from the composed prompt text.
-    pub context_estimated: bool,
-    pub context_messages: u32,
+
+    // ---- OpenBot Alt process breakdown (details popover) ----
+    pub pss_bytes: u64,
+    pub rss_bytes: u64,
+    pub process_count: u32,
+    pub process_cpu_percent: f32,
     pub cpu_used_cores: f32,
     pub cpu_limit_cores: f32,
     pub cpu_host_percent: f32,
-    pub cpu_count: u32,
-    /// CPU use of OpenBot Alt processes (100 = one full core).
-    pub process_cpu_percent: f32,
-    pub sampled_at: i64,
+
+    // ---- Pressure levels: none | elevated | severe (T3 Code tone source) ----
+    pub cpu_pressure: String,
+    pub memory_pressure: String,
+    pub io_pressure: String,
+    pub disk_pressure: String,
+
+    // ---- Context window (provider-reported only) ----
+    pub context_available: bool,
+    pub context_used_tokens: Option<u64>,
+    pub context_limit_tokens: Option<u64>,
+    pub context_remaining_tokens: Option<u64>,
+    pub context_used_pct: Option<f32>,
+    pub context_input_tokens: Option<u64>,
+    pub context_cached_input_tokens: Option<u64>,
+    pub context_cache_creation_tokens: Option<u64>,
+    pub context_output_tokens: Option<u64>,
+    pub context_reasoning_tokens: Option<u64>,
+    pub context_total_tokens: Option<u64>,
+    pub context_auto_compact_threshold: Option<u64>,
+    pub context_cost_usd: Option<f64>,
+    pub context_source: String,
+    pub context_model: String,
+    pub context_updated_at: Option<i64>,
+    pub context_report_status: String,
 }
 
-/// Collect a host + process snapshot. The first CPU call seeds the sampler;
-/// subsequent calls report the utilization since the previous call.
+fn default_level() -> String { "none".into() }
+
+impl ResourceStats {
+    fn ensure_defaults(&mut self) {
+        if self.memory_limit_source.is_empty() { self.memory_limit_source = "host".into(); }
+        if self.cpu_pressure.is_empty() { self.cpu_pressure = default_level(); }
+        if self.memory_pressure.is_empty() { self.memory_pressure = default_level(); }
+        if self.io_pressure.is_empty() { self.io_pressure = default_level(); }
+        if self.disk_pressure.is_empty() { self.disk_pressure = default_level(); }
+    }
+}
+
+/// Collect a host + process snapshot. CPU needs two samples; call once at
+/// daemon startup to prime it, then per poll.
 pub fn collect(data_dir: &Path) -> ResourceStats {
     let mut s = ResourceStats {
         sampled_at: chrono::Utc::now().timestamp(),
         ..Default::default()
     };
     let (total, avail) = meminfo();
-    s.memory_total_bytes = total;
-    s.memory_available_bytes = avail;
-    s.memory_used_bytes = total.saturating_sub(avail);
+    s.total_memory_bytes = total;
+    s.available_memory_bytes = avail;
+    s.used_memory_bytes = total.saturating_sub(avail);
     if let Some(limit) = cgroup_memory_limit() {
         s.memory_limit_bytes = limit;
         s.memory_limit_source = "cgroup".into();
@@ -70,10 +108,11 @@ pub fn collect(data_dir: &Path) -> ResourceStats {
         s.rss_bytes = rss;
         s.process_count = count;
         s.process_cpu_percent = proc_pct;
-        let (used, limit, host_pct, count) = linux_cpu_usage();
-        s.cpu_used_cores = used;
-        s.cpu_limit_cores = limit;
-        s.cpu_host_percent = host_pct;
+        let (util, used_cores, limit_cores, host_pct, count) = linux_cpu_usage();
+        s.cpu_utilization = util;
+        s.cpu_used_cores = used_cores;
+        s.cpu_limit_cores = limit_cores;
+        s.cpu_host_percent = host_pct.unwrap_or(0.0);
         s.cpu_count = count;
     }
     #[cfg(not(target_os = "linux"))]
@@ -81,6 +120,15 @@ pub fn collect(data_dir: &Path) -> ResourceStats {
         let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as u32;
         s.cpu_count = n;
         s.cpu_limit_cores = n as f32;
+        // Portable fallback: load average / cores as an approximation only on non-Linux.
+        if let Ok(load) = std::fs::read_to_string("/proc/loadavg") {
+            if let Some(first) = load.split_whitespace().next().and_then(|v| v.parse::<f32>().ok()) {
+                let pct = (first / n.max(1) as f32 * 100.0).clamp(0.0, 100.0);
+                s.cpu_utilization = Some(pct);
+                s.cpu_used_cores = pct / 100.0 * n as f32;
+                s.cpu_host_percent = pct;
+            }
+        }
     }
     let probe = if data_dir.exists() { data_dir.to_path_buf() } else { std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")) };
     if let (Ok(total), Ok(free), Ok(avail)) = (fs2::total_space(&probe), fs2::free_space(&probe), fs2::available_space(&probe)) {
@@ -89,40 +137,104 @@ pub fn collect(data_dir: &Path) -> ResourceStats {
         s.storage_available_bytes = avail;
         s.storage_path = data_dir.display().to_string();
     }
+    apply_pressure(&mut s);
     s
 }
 
-/// Fill context estimate from the same composed prompt material the runner
-/// sends: profile + rules + workspace instruction file + recent history.
+fn apply_pressure(s: &mut ResourceStats) {
+    #[cfg(target_os = "linux")]
+    let (cpu_some, mem_some, mem_full, io_full) = read_pressure();
+    #[cfg(not(target_os = "linux"))]
+    let (cpu_some, mem_some, mem_full, io_full): (Option<f32>, Option<f32>, Option<f32>, Option<f32>) = (None, None, None, None);
+
+    let cpu_util = s.cpu_utilization.unwrap_or(0.0);
+    let cpu_busy = cpu_util >= 80.0;
+    s.cpu_pressure = if (cpu_some.unwrap_or(0.0) >= 60.0 && cpu_busy) || cpu_util >= 96.0 {
+        "severe".into()
+    } else if (cpu_some.unwrap_or(0.0) >= 25.0 && cpu_busy) || cpu_util >= 85.0 {
+        "elevated".into()
+    } else {
+        "none".into()
+    };
+    let avail_share = if s.total_memory_bytes > 0 { s.available_memory_bytes as f32 / s.total_memory_bytes as f32 } else { 1.0 };
+    s.memory_pressure = if mem_full.unwrap_or(0.0) >= 10.0 || avail_share < 0.05 {
+        "severe".into()
+    } else if (mem_some.unwrap_or(0.0) >= 10.0 && avail_share < 0.10) || avail_share < 0.08 {
+        "elevated".into()
+    } else {
+        "none".into()
+    };
+    s.io_pressure = if io_full.unwrap_or(0.0) >= 20.0 {
+        "severe".into()
+    } else if io_full.unwrap_or(0.0) >= 5.0 {
+        "elevated".into()
+    } else {
+        "none".into()
+    };
+    s.disk_pressure = disk_pressure_level(s.storage_available_bytes, s.storage_total_bytes);
+    s.ensure_defaults();
+}
+
+fn disk_pressure_level(free: u64, total: u64) -> String {
+    if total == 0 { return "none".into(); }
+    let severe_limit = (5 * GIB).min(total / 20);
+    let elevated_limit = (20 * GIB).min((total as f64 * 0.15) as u64);
+    if free < severe_limit { "severe".into() }
+    else if free < elevated_limit { "elevated".into() }
+    else { "none".into() }
+}
+
+/// Apply a real provider-reported context snapshot (T3 Code parity). Never
+/// estimates and never falls back to a guessed window.
+pub fn apply_usage(stats: &mut ResourceStats, usage: Option<&TokenUsage>) {
+    stats.context_available = false;
+    stats.context_used_tokens = None;
+    stats.context_limit_tokens = None;
+    stats.context_remaining_tokens = None;
+    stats.context_used_pct = None;
+    stats.context_input_tokens = None;
+    stats.context_cached_input_tokens = None;
+    stats.context_cache_creation_tokens = None;
+    stats.context_output_tokens = None;
+    stats.context_reasoning_tokens = None;
+    stats.context_total_tokens = None;
+    stats.context_auto_compact_threshold = None;
+    stats.context_cost_usd = None;
+    stats.context_source.clear();
+    stats.context_model.clear();
+    stats.context_updated_at = None;
+    stats.context_report_status.clear();
+    let Some(u) = usage.filter(|u| u.available) else { return };
+    stats.context_available = true;
+    stats.context_used_tokens = Some(u.used_tokens);
+    let max = u.max_tokens.filter(|m| *m > 0);
+    stats.context_limit_tokens = max;
+    stats.context_remaining_tokens = max.map(|m| m.saturating_sub(u.used_tokens));
+    stats.context_used_pct = max.map(|m| ((u.used_tokens as f64 / m as f64) * 100.0).clamp(0.0, 100.0) as f32);
+    stats.context_input_tokens = Some(u.input_tokens);
+    stats.context_cached_input_tokens = Some(u.cached_input_tokens);
+    stats.context_cache_creation_tokens = Some(u.cache_creation_tokens);
+    stats.context_output_tokens = Some(u.output_tokens);
+    stats.context_reasoning_tokens = Some(u.reasoning_output_tokens);
+    stats.context_total_tokens = Some(u.total_tokens);
+    stats.context_auto_compact_threshold = u.auto_compact_threshold.filter(|v| *v > 0);
+    stats.context_cost_usd = u.cost_usd;
+    stats.context_source = u.source.clone();
+    stats.context_model = u.model.clone();
+    stats.context_updated_at = Some(u.updated_at);
+    stats.context_report_status = u.report_status.clone();
+}
+
+/// Kept for source compatibility: fills context purely from stored real usage
+/// when the caller does not have it separately.
 pub fn apply_context(
     stats: &mut ResourceStats,
-    agent: Option<&Agent>,
-    cfg: &crate::config::Config,
-    messages: &[ChatMessage],
-    context_limit: Option<u64>,
+    _agent: Option<&Agent>,
+    _cfg: &crate::config::Config,
+    _messages: &[crate::protocol::ChatMessage],
+    usage: Option<&TokenUsage>,
 ) {
-    let Some(agent) = agent else {
-        stats.context_used_tokens = 0;
-        stats.context_limit_tokens = 0;
-        stats.context_estimated = false;
-        stats.context_messages = 0;
-        return;
-    };
-    let system = crate::runner::compose_system(agent, cfg, true);
-    let recent: Vec<&ChatMessage> = {
-        let start = messages.len().saturating_sub(12);
-        messages[start..].iter().collect()
-    };
-    let mut chars = system.chars().count();
-    for m in &recent {
-        let text_chars = m.text.chars().count().min(2000);
-        chars += text_chars + 16; // role/format overhead per message
-    }
-    let estimated = ((chars + 3) / 4) as u64 + (recent.len() as u64) * 2;
-    stats.context_used_tokens = estimated;
-    stats.context_limit_tokens = context_limit.filter(|v| *v > 0).unwrap_or(DEFAULT_CONTEXT_LIMIT_TOKENS);
-    stats.context_estimated = true;
-    stats.context_messages = recent.len() as u32;
+    apply_usage(stats, usage);
 }
 
 // ---------------------------------------------------------------------------
@@ -214,26 +326,70 @@ fn cgroup_cpu_limit_cores() -> Option<f32> {
     best
 }
 
+fn cgroup_cpu_usage_usec() -> Option<u64> {
+    if cfg!(not(target_os = "linux")) { return None; }
+    for dir in cgroup_dirs() {
+        if let Ok(text) = std::fs::read_to_string(dir.join("cpu.stat")) {
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("usage_usec ") {
+                    if let Ok(v) = rest.trim().parse::<u64>() { return Some(v); }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Read Linux PSI averages in percent (some/full avg10 or avg60).
+#[cfg(target_os = "linux")]
+fn read_pressure() -> (Option<f32>, Option<f32>, Option<f32>, Option<f32>) {
+    fn psi(path: &str, kind: &str, window: &str) -> Option<f32> {
+        let text = std::fs::read_to_string(path).ok()?;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix(kind) {
+                for tok in rest.split_whitespace() {
+                    if let Some(v) = tok.strip_prefix(&format!("{window}=")) {
+                        return v.parse::<f32>().ok();
+                    }
+                }
+            }
+        }
+        None
+    }
+    (
+        psi("/proc/pressure/cpu", "some", "avg60"),
+        psi("/proc/pressure/memory", "some", "avg10"),
+        psi("/proc/pressure/memory", "full", "avg10"),
+        psi("/proc/pressure/io", "full", "avg10"),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Linux processes + CPU sampling
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Default)]
-struct CpuState {
+struct HostCpuState {
     at: Option<Instant>,
-    host_total: u64,
-    host_idle: u64,
-    proc_ticks: u64,
+    total: u64,
+    idle: u64,
+    cgroup_usage: Option<u64>,
 }
 
-static CPU_STATE: Mutex<Option<CpuState>> = Mutex::new(None);
+#[derive(Clone, Copy, Default)]
+struct ProcCpuState {
+    at: Option<Instant>,
+    ticks: u64,
+}
+
+static HOST_CPU_STATE: Mutex<Option<HostCpuState>> = Mutex::new(None);
+static PROC_CPU_STATE: Mutex<Option<ProcCpuState>> = Mutex::new(None);
 
 /// Parse the aggregate `cpu ...` line from /proc/stat into (total, idle).
 fn parse_proc_stat_cpu(line: &str) -> Option<(u64, u64)> {
     let rest = line.strip_prefix("cpu ")?;
     let vals: Vec<u64> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
     if vals.len() < 4 { return None; }
-    // user nice system idle iowait irq softirq steal
     let total: u64 = vals.iter().take(8).sum();
     let idle = vals[3] + vals.get(4).copied().unwrap_or(0);
     Some((total, idle))
@@ -245,31 +401,49 @@ fn read_proc_stat_cpu() -> Option<(u64, u64)> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_cpu_usage() -> (f32, f32, f32, u32) {
+fn linux_cpu_usage() -> (Option<f32>, f32, f32, Option<f32>, u32) {
     let count = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as u32;
     let host_count = count.max(1) as f32;
     let limit = cgroup_cpu_limit_cores().map(|q| q.min(host_count)).unwrap_or(host_count).max(0.1);
     let (total, idle) = read_proc_stat_cpu().unwrap_or((0, 0));
-    let (pct, used) = {
-        let mut guard = CPU_STATE.lock().unwrap();
-        let prev = *guard;
-        let mut host_pct = 0.0f32;
-        if let Some(p) = prev {
-            let dt = p.at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
-            if dt > 0.05 && total > p.host_total {
-                let dtotal = (total - p.host_total) as f64;
-                let didle = idle.saturating_sub(p.host_idle) as f64;
-                if dtotal > 0.0 {
-                    host_pct = ((1.0 - didle / dtotal) * 100.0).clamp(0.0, 100.0) as f32;
+    let cg_usage = cgroup_cpu_usage_usec();
+    let now = Instant::now();
+    let mut host_pct: Option<f32> = None;
+    let mut cg_pct: Option<f32> = None;
+    {
+        let mut guard = HOST_CPU_STATE.lock().unwrap();
+        if let Some(prev) = *guard {
+            if let Some(at) = prev.at {
+                let dt = at.elapsed().as_secs_f64();
+                if dt > 0.05 && total > prev.total {
+                    let dtotal = (total - prev.total) as f64;
+                    let didle = idle.saturating_sub(prev.idle) as f64;
+                    if dtotal > 0.0 {
+                        host_pct = Some(((1.0 - didle / dtotal) * 100.0).clamp(0.0, 100.0) as f32);
+                    }
+                }
+                if dt > 0.05 {
+                    if let (Some(cur), Some(old)) = (cg_usage, prev.cgroup_usage) {
+                        if cur >= old {
+                            let used_cores = (cur - old) as f64 / 1_000_000.0 / dt;
+                            let quota = cgroup_cpu_limit_cores().map(|q| q as f64).unwrap_or(host_count as f64).max(0.1);
+                            cg_pct = Some(((used_cores / quota) * 100.0).clamp(0.0, 100.0) as f32);
+                        }
+                    }
                 }
             }
         }
-        *guard = Some(CpuState { at: Some(Instant::now()), host_total: total, host_idle: idle, ..prev.unwrap_or_default() });
-        let busy_cores = (host_pct / 100.0) * host_count;
-        let used = busy_cores.min(limit);
-        (host_pct, used)
+        *guard = Some(HostCpuState { at: Some(now), total, idle, cgroup_usage: cg_usage });
+    }
+    let util = match (host_pct, cg_pct) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
     };
-    (used, limit, pct, count)
+    let host_pct_v = host_pct.unwrap_or(0.0);
+    let used_cores = (host_pct_v / 100.0 * host_count).min(limit);
+    (util, used_cores, limit, host_pct, count)
 }
 
 #[cfg(target_os = "linux")]
@@ -368,18 +542,17 @@ fn linux_process_usage() -> (u64, u64, u32, f32) {
     let hz = if hz > 0 { hz as f64 } else { 100.0 };
     let mut pct = 0.0f32;
     {
-        let mut guard = CPU_STATE.lock().unwrap();
-        let prev = *guard;
-        if let Some(old) = prev {
+        let mut guard = PROC_CPU_STATE.lock().unwrap();
+        if let Some(old) = *guard {
             if let Some(at) = old.at {
                 let dt = at.elapsed().as_secs_f64();
-                if dt > 0.05 && ticks >= old.proc_ticks {
-                    pct = (((ticks - old.proc_ticks) as f64 / hz) / dt * 100.0) as f32;
+                if dt > 0.05 && ticks >= old.ticks {
+                    pct = (((ticks - old.ticks) as f64 / hz) / dt * 100.0) as f32;
                     pct = pct.clamp(0.0, 100.0 * count.max(1) as f32 * 2.0);
                 }
             }
         }
-        *guard = Some(CpuState { proc_ticks: ticks, ..prev.unwrap_or_default() });
+        *guard = Some(ProcCpuState { at: Some(Instant::now()), ticks });
     }
     (pss, rss, count, pct)
 }
@@ -416,22 +589,43 @@ mod tests {
     }
 
     #[test]
-    fn context_estimate_grows_with_history() {
+    fn context_only_from_real_usage_never_estimated() {
         let mut cfg = crate::Config::default();
-        cfg.personality_instructions = "Be brief.".into();
         let agent = Agent { name: "A".into(), instructions: "Help with Rust.".into(), ..Default::default() };
-        let mut stats = ResourceStats::default();
-        apply_context(&mut stats, Some(&agent), &cfg, &[], Some(64_000));
-        let base = stats.context_used_tokens;
-        assert!(base > 0 && base < 200);
-        assert_eq!(stats.context_limit_tokens, 64_000);
-        let msgs: Vec<ChatMessage> = (0..20).map(|i| ChatMessage {
+        let msgs: Vec<crate::protocol::ChatMessage> = (0..20).map(|i| crate::protocol::ChatMessage {
             id: i.to_string(), agent_id: "a".into(), role: "user".into(), text: "x".repeat(400),
-            ts: i, status: "done".into(),
+            ts: i, status: "done".into(), usage: None,
         }).collect();
+        let mut stats = ResourceStats::default();
         apply_context(&mut stats, Some(&agent), &cfg, &msgs, None);
-        assert!(stats.context_used_tokens > base);
-        assert_eq!(stats.context_limit_tokens, DEFAULT_CONTEXT_LIMIT_TOKENS);
-        assert_eq!(stats.context_messages, 12);
+        assert!(!stats.context_available);
+        assert_eq!(stats.context_used_tokens, None);
+        assert_eq!(stats.context_limit_tokens, None);
+        let u = TokenUsage {
+            used_tokens: 12_345, max_tokens: Some(64_000), input_tokens: 10_000,
+            cached_input_tokens: 2_000, output_tokens: 345, source: "pi".into(),
+            available: true, report_status: "complete".into(), ..Default::default()
+        };
+        cfg.context_handoff = true;
+        apply_usage(&mut stats, Some(&u));
+        assert!(stats.context_available);
+        assert_eq!(stats.context_used_tokens, Some(12_345));
+        assert_eq!(stats.context_limit_tokens, Some(64_000));
+        assert_eq!(stats.context_remaining_tokens, Some(64_000 - 12_345));
+        assert!((stats.context_used_pct.unwrap() - 19.29).abs() < 0.1);
+        // Unknown window reports only usage, no invented limit.
+        let u2 = TokenUsage { max_tokens: None, ..u };
+        apply_usage(&mut stats, Some(&u2));
+        assert_eq!(stats.context_limit_tokens, None);
+        assert_eq!(stats.context_used_pct, None);
+        assert_eq!(stats.context_used_tokens, Some(12_345));
+    }
+
+    #[test]
+    fn disk_pressure_matches_t3_thresholds() {
+        assert_eq!(disk_pressure_level(100 * GIB, 500 * GIB), "none");
+        assert_eq!(disk_pressure_level(4 * GIB, 100 * GIB), "severe");
+        assert_eq!(disk_pressure_level(10 * GIB, 500 * GIB), "elevated");
+        assert_eq!(disk_pressure_level(0, 0), "none");
     }
 }

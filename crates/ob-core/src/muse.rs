@@ -147,7 +147,16 @@ pub async fn probe_models(bin: &Path) -> anyhow::Result<Vec<CatalogModel>> {
             _ => vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()],
         };
         let default_effort = m.get("defaultReasoningEffort").and_then(|x| x.as_str()).unwrap_or("high").to_string();
-        out.push(CatalogModel { id, name, description: String::new(), reasoning_efforts: efforts, default_effort, is_default: false });
+        let context_window = m.get("contextWindow").and_then(|x| x.as_u64())
+            .or_else(|| m.pointer("/limits/contextWindow").and_then(|x| x.as_u64()));
+        let max_output = m.get("maxOutputTokens").and_then(|x| x.as_u64())
+            .or_else(|| m.pointer("/limits/maxOutputTokens").and_then(|x| x.as_u64()));
+        let vision = m.get("vision").and_then(|x| x.as_bool()).unwrap_or(false)
+            || m.pointer("/modalities/input").and_then(|x| x.as_array()).map(|a| a.iter().any(|v| v.as_str() == Some("image"))).unwrap_or(false);
+        out.push(CatalogModel {
+            id, name, description: String::new(), reasoning_efforts: efforts, default_effort, is_default: false,
+            context_window, max_output, auto_compact_threshold: None, vision,
+        });
     }
     Ok(out)
 }
@@ -265,11 +274,26 @@ pub async fn cancel_login(c: &mut MspClient) {
     let _ = c.request("account/loginCancel", json!({}), Duration::from_secs(5)).await;
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct MuseRunOutcome {
+    pub text: String,
+    pub usage: Option<crate::usage::TokenUsage>,
+}
+
 /// Run one prompt through Muse over MSP.
 pub async fn run_prompt(
     bin: &Path, cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>,
-    mut on_delta: impl FnMut(&str) + Send,
+    on_delta: impl FnMut(&str) + Send,
 ) -> anyhow::Result<String> {
+    Ok(run_prompt_full(bin, cwd, prompt, model, effort, on_delta).await?.text)
+}
+
+/// Run one prompt through Muse, also capturing provider-reported usage if the
+/// MSP host includes it in its turn completion payload.
+pub async fn run_prompt_full(
+    bin: &Path, cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>,
+    mut on_delta: impl FnMut(&str) + Send,
+) -> anyhow::Result<MuseRunOutcome> {
     let secrets = crate::secrets::SecretStore::open();
     let key = api_key(&secrets);
     let mut c = MspClient::spawn(bin, &["serve", "--trust-workspace", "--disable-sandbox"], key.as_deref()).await?;
@@ -299,6 +323,7 @@ pub async fn run_prompt(
 
     let mut items: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     let mut done = false;
+    let mut usage: Option<crate::usage::TokenUsage> = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(900);
     let mut line = String::new();
     while !done {
@@ -341,11 +366,20 @@ pub async fn run_prompt(
                 c.close().await;
                 anyhow::bail!("{msg}");
             }
+            if let Some(u) = crate::usage::parse_generic_usage(&params, "muse", model.unwrap_or("")) {
+                usage = Some(u);
+            } else if let Some(res) = params.get("result") {
+                usage = crate::usage::parse_generic_usage(res, "muse", model.unwrap_or(""));
+            }
             done = true;
+        } else if method == "usage/updated" || method == "turn/usage" {
+            if let Some(u) = crate::usage::parse_generic_usage(&params, "muse", model.unwrap_or("")) {
+                usage = Some(u);
+            }
         }
     }
     c.close().await;
-    Ok(items.into_values().collect::<Vec<_>>().join(""))
+    Ok(MuseRunOutcome { text: items.into_values().collect::<Vec<_>>().join(""), usage })
 }
 
 pub fn muse_bin_hint() -> PathBuf { PathBuf::from("muse") }

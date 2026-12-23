@@ -82,6 +82,7 @@ import com.openbotalt.data.HarnessAuthState
 import com.openbotalt.data.HarnessInfo
 import com.openbotalt.data.InstructionsFile
 import com.openbotalt.data.ModelInfo
+import com.openbotalt.data.ResourceStats
 import com.openbotalt.stt.AlwaysOnSttService
 import com.openbotalt.stt.ModelDownloadState
 import com.openbotalt.stt.ModelDownloader
@@ -370,6 +371,7 @@ fun ChatScreen(
     val ctx = LocalContext.current
     var showProfile by remember { mutableStateOf(false) }
     var messages by remember(agent.id) { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    var stats by remember(agent.id) { mutableStateOf<ResourceStats?>(null) }
     var draft by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var dictMode by remember { mutableStateOf(DictationMode.IDLE) }
@@ -391,6 +393,7 @@ fun ChatScreen(
     LaunchedEffect(agent.id) {
         while (true) {
             client.messages(agent.id).onSuccess { messages = it }.onFailure { error = it.message }
+            client.stats(agent.id).onSuccess { stats = it }
             delay(1800)
         }
     }
@@ -436,6 +439,21 @@ fun ChatScreen(
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) }
+            stats?.let { st ->
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("CPU ${st.cpuUtilization?.let { "${it.toInt()}%" } ?: "—"}", style = MaterialTheme.typography.labelSmall)
+                    Text("Mem ${fmtBytes(st.usedMemoryBytes)} / ${fmtBytes(st.totalMemoryBytes)}", style = MaterialTheme.typography.labelSmall)
+                    Text("Disk ${fmtBytes(st.storageUsedBytes)} / ${fmtBytes(st.storageTotalBytes)}", style = MaterialTheme.typography.labelSmall)
+                    val ctx = if (st.contextAvailable && st.contextUsedTokens != null) {
+                        fmtTokens(st.contextUsedTokens) + (st.contextLimitTokens?.let { " / ${fmtTokens(it)}" } ?: "")
+                    } else "—"
+                    Text("Context $ctx", style = MaterialTheme.typography.labelSmall)
+                }
+            }
             LazyColumn(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(messages, key = { it.id }) { m ->
                     val isUser = m.role == "user"
@@ -453,6 +471,18 @@ fun ChatScreen(
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(m.text)
+                                if (m.role == "handoff") {
+                                    Text("Context handoff", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                                m.usage?.let { u ->
+                                    val window = u.maxTokens?.let { " / ${fmtTokens(it)}" } ?: ""
+                                    Text(
+                                        "${u.source} · ${fmtTokens(u.usedTokens)}$window context · ${fmtTokens(u.inputTokens)} in · ${fmtTokens(u.outputTokens)} out" +
+                                            (u.costUsd?.takeIf { it > 0.0 }?.let { " · $${"%.4f".format(it)}" } ?: ""),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 if (!isUser) {
                                     TextButton(onClick = {
                                         scope.launch {
@@ -852,4 +882,21 @@ fun AgentSettingsDialog(
             }
         }
     }
+}
+
+
+private fun fmtBytes(n: Long): String {
+    if (n < 1024) return "$n B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var v = n.toDouble() / 1024.0
+    var i = 0
+    while (v >= 1024.0 && i < units.lastIndex) { v /= 1024.0; i++ }
+    return if (v >= 100) "%.0f %s".format(v, units[i]) else if (v >= 10) "%.1f %s".format(v, units[i]) else "%.2f %s".format(v, units[i])
+}
+
+private fun fmtTokens(n: Long): String {
+    if (n < 1000) return n.toString()
+    if (n < 10_000) return "%.1fk".format(n / 1000.0).replace(".0k", "k")
+    if (n < 999_500) return "${(n + 500) / 1000}k"
+    return "%.1fM".format(n / 1_000_000.0).replace(".0M", "M")
 }

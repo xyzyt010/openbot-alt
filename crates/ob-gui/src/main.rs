@@ -126,19 +126,123 @@ fn pct_of(x: f64, y: f64) -> f32 {
     if y > 0.0 { ((x / y) * 100.0).clamp(0.0, 100.0) as f32 } else { 0.0 }
 }
 fn compact_context(n: u64) -> String {
-    if n >= 1_000_000 {
-        if n % 1_000_000 == 0 { format!("{}M", n / 1_000_000) } else { format!("{:.1}M", n as f64 / 1_000_000.0) }
-    } else if n >= 1_000 { format!("{}K", (n + 500) / 1000) } else { n.to_string() }
+    if n >= 999_500 {
+        let v = (n as f64 / 100_000.0).round() / 10.0;
+        if (v - v.round()).abs() < 0.05 { format!("{}M", v.round() as u64) } else { format!("{:.1}M", v) }
+    } else if n >= 1_000 {
+        format!("{}K", (n + 500) / 1000)
+    } else { n.to_string() }
+}
+fn fmt_cost(c: f64) -> String {
+    if !c.is_finite() || c <= 0.0 { return String::new(); }
+    if c < 0.001 { format!("${:.6}", c) } else if c < 0.1 { format!("${:.4}", c) } else { format!("${:.2}", c) }
+}
+fn format_message_usage(m: &Value) -> String {
+    let Some(u) = m.get("usage").filter(|u| u.is_object()) else { return String::new() };
+    let used = u.get("used_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let max = u.get("max_tokens").and_then(|v| v.as_u64()).filter(|v| *v > 0);
+    let input = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let output = u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let cached = u.get("cached_input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let cost = u.get("cost_usd").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let source = u.get("source").and_then(|v| v.as_str()).unwrap_or("");
+    if used == 0 && input == 0 && output == 0 { return String::new(); }
+    let mut parts: Vec<String> = Vec::new();
+    if !source.is_empty() { parts.push(source.to_string()); }
+    if let Some(mx) = max { parts.push(format!("{} / {} context", fmt_tokens(used), fmt_tokens(mx))); }
+    else if used > 0 { parts.push(format!("{} context", fmt_tokens(used))); }
+    if input > 0 || output > 0 {
+        let mut io = format!("{} in · {} out", fmt_tokens(input), fmt_tokens(output));
+        if cached > 0 { io.push_str(&format!(" · {} cached", fmt_tokens(cached))); }
+        parts.push(io);
+    }
+    let c = fmt_cost(cost);
+    if !c.is_empty() { parts.push(c); }
+    parts.join(" · ")
+}
+fn pretty_provider(seg: &str) -> String {
+    match seg.trim_start_matches('~').to_lowercase().as_str() {
+        "openai" => "OpenAI".into(), "anthropic" => "Anthropic".into(), "google" => "Google".into(),
+        "deepseek" => "DeepSeek".into(), "x-ai" | "xai" => "xAI".into(), "meta" | "meta-llama" => "Meta".into(),
+        "mistralai" | "mistral" => "Mistral".into(), "qwen" => "Qwen".into(), "nousresearch" | "nous" => "Nous".into(),
+        "openrouter" => "OpenRouter".into(), "opencode" => "OpenCode".into(), "tokenrouter" => "TokenRouter".into(),
+        "tokenharbor" => "TokenHarbor".into(), "inception" => "Inception".into(), "moonshotai" | "kimi" => "Moonshot".into(),
+        "subq" => "SubQ".into(), "minimax" => "MiniMax".into(), "z-ai" => "Z.ai".into(), "nvidia" => "NVIDIA".into(),
+        other => other.split(['-', '_', '.']).filter(|w| !w.is_empty()).map(|w| {
+            let mut c = w.chars(); match c.next() { Some(f) => f.to_uppercase().collect::<String>() + c.as_str(), None => String::new() }
+        }).collect::<Vec<_>>().join(" "),
+    }
+}
+fn model_provider_group(m: &Value) -> String {
+    let harness = m.get("harness_id").and_then(|v| v.as_str()).unwrap_or("");
+    let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let provider = m.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+    let harness_name = |h: &str| match h {
+        "opencode" => "OpenCode", "pi" => "Pi", "openrouter" => "OpenRouter", "deepseek" => "DeepSeek",
+        "inception" => "Inception", "claude" => "Anthropic", "codex" => "OpenAI", "antigravity" => "Gemini",
+        "muse" => "Meta", "t3code" => "T3 Code", "ollama" => "Ollama", "lmstudio" => "LM Studio", _ => "",
+    };
+    let mut rest = id;
+    if let Some((p, r)) = id.split_once('/') {
+        if p == provider || p == harness { rest = r; }
+    }
+    match provider {
+        "openrouter" => {
+            let seg = rest.split('/').next().unwrap_or("");
+            if rest.contains('/') && !seg.is_empty() { pretty_provider(seg) } else { "OpenRouter".into() }
+        }
+        "opencode" => {
+            if rest != id && rest.contains('/') { pretty_provider(rest.split('/').next().unwrap_or("")) } else { "OpenCode".into() }
+        }
+        "" => {
+            if let Some((p, r)) = id.split_once('/') {
+                match p {
+                    "openrouter" => {
+                        let seg = r.split('/').next().unwrap_or("");
+                        if r.contains('/') { pretty_provider(seg) } else { "OpenRouter".into() }
+                    }
+                    "opencode" => "OpenCode".into(),
+                    other => pretty_provider(other),
+                }
+            } else {
+                let hn = harness_name(harness);
+                if hn.is_empty() { "Other".into() } else { hn.into() }
+            }
+        }
+        other => pretty_provider(other),
+    }
+}
+fn model_source_line(models: &[Value]) -> String {
+    let sources: Vec<&str> = models.iter().filter_map(|m| m.get("source").and_then(|v| v.as_str())).collect();
+    if sources.is_empty() { return String::new(); }
+    if sources.iter().any(|s| s.starts_with("live:")) {
+        let extra = if sources.iter().any(|s| s.contains("models.dev")) { " · models.dev metadata" }
+            else if sources.iter().any(|s| s.contains("app-server")) { " · Codex app-server" }
+            else if sources.iter().any(|s| s.contains("pi --list-models")) { " · pi --list-models" }
+            else if sources.iter().any(|s| s.contains("opencode models")) { " · opencode models" }
+            else if sources.iter().any(|s| s.contains("acp")) { " · ACP session/new" }
+            else { "" };
+        format!("live{extra}")
+    } else if sources.iter().all(|s| s.starts_with("curated")) {
+        "curated fallback".into()
+    } else {
+        sources[0].to_string()
+    }
 }
 fn model_meta(m: &serde_json::Value) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(c) = m.get("context_window").and_then(|v| v.as_u64()) { parts.push(format!("{} ctx", compact_context(c))); }
-    if m.get("vision").and_then(|v| v.as_bool()).unwrap_or(false) { parts.push("vision".into()); }
-    if m.get("reasoning_effort_configurable").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let efforts = m.get("reasoning_efforts").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
-        if efforts > 0 { parts.push(format!("{efforts} effort levels")); }
+    if let Some(c) = m.get("context_window").and_then(|v| v.as_u64()).filter(|v| *v > 0) { parts.push(format!("{} ctx", compact_context(c))); }
+    if let Some(o) = m.get("max_output").and_then(|v| v.as_u64()).filter(|v| *v > 0) { parts.push(format!("{} out", compact_context(o))); }
+    if m.get("reasoning_efforts").and_then(|v| v.as_array()).map(|a| a.len() > 1).unwrap_or(false) {
+        parts.push("thinking".into());
     }
-    if parts.is_empty() { m.get("provider").and_then(|v| v.as_str()).unwrap_or("").to_string() } else { parts.join(" · ") }
+    if parts.is_empty() {
+        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let desc = m.get("description").and_then(|v| v.as_str()).unwrap_or("");
+        if !desc.is_empty() { desc.chars().take(70).collect() } else { id.to_string() }
+    } else {
+        parts.join(" · ")
+    }
 }
 fn harness_auth_parts(h: &Value) -> (bool, String, String, String) {
     let installed = h.get("installed").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -199,6 +303,7 @@ fn model_row(m: &serde_json::Value, favorite: bool) -> ModelRow {
         is_default: m.get("is_default").and_then(|v| v.as_bool()).unwrap_or(false),
         favorite,
         description: m.get("description").and_then(|v| v.as_str()).unwrap_or("").into(),
+        is_header: false,
     }
 }
 fn auth_method_rows(auth: &serde_json::Value) -> Vec<AuthMethodRow> {
@@ -257,6 +362,9 @@ struct UiShared {
     ov_harness: String,
     ov_model: String,
     ov_effort: String,
+    models_override: Option<(String, Vec<Value>)>,
+    models_loading: bool,
+    models_loading_harness: String,
 }
 fn favorites_file() -> std::path::PathBuf { ob_core::data_dir().join("model-favorites.json") }
 fn load_favorites() -> HashSet<String> {
@@ -1055,6 +1163,23 @@ fn main() {
             if let Some(d) = dock_w.upgrade() { let _ = d.show(); }
         });
         tray.on_quit_app(|| std::process::exit(0));
+        tray.on_quit_all(|| {
+            // Quit GUI + local daemon (tray menu "Quit OpenBot Alt").
+            std::thread::spawn(|| {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                    rt.block_on(async {
+                        let c = Client {
+                            base: format!("http://127.0.0.1:{}", DEFAULT_PORT),
+                            token: Client::load_token(),
+                            http: reqwest::Client::new(),
+                        };
+                        let _ = c.post("/api/shutdown", json!({})).await;
+                    });
+                }
+            });
+            std::thread::sleep(std::time::Duration::from_millis(220));
+            std::process::exit(0);
+        });
     }
     {
         let ui_w = ui.as_weak();
@@ -1226,7 +1351,20 @@ fn main() {
 
                 let harnesses_v = client.get("/api/harnesses").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
                 let harness_of = sel_agent.as_ref().and_then(|a| a.get("harness")).and_then(|h| h.as_str()).unwrap_or("opencode").to_string();
-                let models_v = client.get(&format!("/api/harnesses/{harness_of}/models")).await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                let fetched_models = client.get(&format!("/api/harnesses/{harness_of}/models")).await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                let (models_override_now, models_loading_now) = {
+                    let mut sh = shared_poll.lock().unwrap();
+                    let ov = match sh.models_override.take() {
+                        Some((h, list)) => {
+                            if h == harness_of { sh.models_loading = false; Some(list) }
+                            else { sh.models_override = Some((h, list)); None }
+                        }
+                        None => None,
+                    };
+                    let loading = sh.models_loading && sh.models_loading_harness == harness_of;
+                    (ov, loading)
+                };
+                let models_v = models_override_now.unwrap_or(fetched_models);
                 let messages_v = if sel.is_empty() { vec![] } else { client.get(&format!("/api/agents/{sel}/messages")).await.and_then(|v| v.as_array().cloned()).unwrap_or_default() };
                 let notch_v = client.get("/api/notch").await.unwrap_or(json!({}));
                 let tunnel_v = client.get("/api/tunnels").await.unwrap_or(json!({}));
@@ -1266,6 +1404,14 @@ fn main() {
                     .or_else(|| models_v.iter().find(|m| m.get("is_default").and_then(|v| v.as_bool()).unwrap_or(false)))
                     .or_else(|| models_v.first());
                 let (model_efforts_v, efforts_configurable, model_default_effort) = efforts_for_model(chosen_model);
+                let selected_effort_display = if model_efforts_v.is_empty() && chosen_model.is_some() {
+                    String::new()
+                } else if !model_efforts_v.is_empty() && !model_efforts_v.iter().any(|e| e == &sel_effort_early) {
+                    if model_efforts_v.iter().any(|e| e == &model_default_effort) { model_default_effort.clone() }
+                    else if model_efforts_v.iter().any(|e| e == "medium") { "medium".into() }
+                    else if model_efforts_v.iter().any(|e| e == "high") { "high".into() }
+                    else { model_efforts_v[0].clone() }
+                } else { sel_effort_early.clone() };
                 let sel_model_meta = chosen_model.map(model_meta).unwrap_or_default();
                 let chosen_model_is_default = chosen_model.and_then(|m| m.get("is_default").and_then(|v| v.as_bool())).unwrap_or(false);
                 let selected_model_display_name: Option<String> = chosen_model.and_then(|m| m.get("name")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
@@ -1370,6 +1516,7 @@ fn main() {
                 }
                 let harnesses_rc = harnesses_v.clone(); let models_rc = models_v.clone();
                 let messages_rc = messages_v.clone(); let notch_rc = notch_v.clone(); let stt_rc = stt_v.clone(); let stt_models_rc = stt_models_v.clone(); let tts_engines_rc = tts_engines_v.clone(); let settings_rc = settings_v.clone();
+                let models_loading_c = models_loading_now;
                 let mood_by_id: std::collections::HashMap<String, String> = seat_data.iter().map(|r| (r.0.clone(), r.3.clone())).collect();
                 let preview_by_id: std::collections::HashMap<String, String> = seat_data.iter().map(|r| (r.0.clone(), r.8.clone())).collect();
                 let ts_by_id: std::collections::HashMap<String, i64> = seat_data.iter().map(|r| (r.0.clone(), r.9)).collect();
@@ -1422,6 +1569,7 @@ fn main() {
                 }
                 let sel_harness_c = harness_of.clone();
                 let sel_model_c = sel_agent.as_ref().and_then(|a| a.get("model")).and_then(|m| m.as_str()).unwrap_or("").to_string();
+                let selected_effort_c = selected_effort_display.clone();
                 let status_fresh = now_ms() < STATUS_UNTIL.load(Ordering::SeqCst);
                 let msg_key = format!("{sel}:{}", messages_v.len());
                 let should_scroll = msg_key != last_msg_key;
@@ -1523,22 +1671,42 @@ fn main() {
                         ui.set_providers_updates(harnesses_rc.iter().filter(|h| h.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false)).count() as i32);
                         let model_q = ui.get_model_query().to_lowercase();
                         let fav_only = ui.get_favorites_only();
-                        let mut model_rows: Vec<ModelRow> = models_rc.iter().filter(|m| {
+                        let mut shown: Vec<(&Value, bool, String)> = models_rc.iter().filter_map(|m| {
                             let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
                             let harness = m.get("harness_id").and_then(|v| v.as_str()).unwrap_or("");
                             let fav = fav_set.contains(&fav_key(harness, id));
-                            if fav_only && !fav { return false; }
-                            model_q.is_empty()
+                            if fav_only && !fav { return None; }
+                            let group = model_provider_group(m);
+                            let hit = model_q.is_empty()
                                 || id.to_lowercase().contains(&model_q)
                                 || m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase().contains(&model_q)
                                 || pretty_model(id).to_lowercase().contains(&model_q)
-                        }).map(|m| {
-                            let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                            let harness = m.get("harness_id").and_then(|v| v.as_str()).unwrap_or("");
-                            model_row(m, fav_set.contains(&fav_key(harness, id)))
+                                || group.to_lowercase().contains(&model_q)
+                                || m.get("provider").and_then(|v| v.as_str()).unwrap_or("").to_lowercase().contains(&model_q);
+                            if hit { Some((m, fav, group)) } else { None }
                         }).collect();
-                        // T3 Code-style: favorites float to the top of the provider tab
-                        model_rows.sort_by_key(|r| (!r.favorite, r.label.to_lowercase()));
+                        shown.sort_by_key(|(m, _fav, group)| {
+                            let label = m.get("name").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty())
+                                .map(|s| s.to_string()).unwrap_or_else(|| pretty_model(m.get("id").and_then(|v| v.as_str()).unwrap_or("")));
+                            (group.to_lowercase(), label.to_lowercase())
+                        });
+                        let shown_count = shown.len() as i32;
+                        let mut model_rows: Vec<ModelRow> = Vec::new();
+                        let mut last_group = String::new();
+                        for (m, fav, group) in &shown {
+                            if *group != last_group {
+                                last_group = group.clone();
+                                model_rows.push(ModelRow {
+                                    id: format!("hdr::{group}").into(), harness: "".into(), source: "".into(), is_free: false,
+                                    label: group.to_uppercase().into(), meta: "".into(), effort_count: 0, vision: false,
+                                    is_default: false, favorite: false, description: "".into(), is_header: true,
+                                });
+                            }
+                            model_rows.push(model_row(m, *fav));
+                        }
+                        ui.set_model_count(shown_count);
+                        ui.set_models_source_line(model_source_line(&models_rc).into());
+                        ui.set_models_loading(models_loading_c);
                         ui.set_models(slint::ModelRc::new(slint::VecModel::from(model_rows)));
                         // Selected provider + model metadata for the unified composer trigger / picker
                         let sel_harness_json = harnesses_rc.iter().find(|h| h.get("id").and_then(|v| v.as_str()) == Some(sel_harness_c.as_str()));
@@ -1555,81 +1723,139 @@ fn main() {
                         ui.set_selected_harness_signed_in(sel_signed_in);
                         ui.set_selected_harness_auth_label(sel_auth_label.into());
                         ui.set_selected_harness_auth_detail(sel_auth_account.into());
-                        ui.set_selected_effort(sel_effort_early.clone().into());
+                        ui.set_selected_effort(selected_effort_c.clone().into());
                         ui.set_selected_model_meta(sel_model_meta.clone().into());
                         ui.set_model_efforts(slint::ModelRc::new(slint::VecModel::from(model_efforts_v.iter().map(|e| slint::SharedString::from(e.clone())).collect::<Vec<_>>())));
                         ui.set_model_efforts_configurable(efforts_configurable);
                         let _ = model_default_effort;
                         {
-                            let sg = |k: &str| stats_v.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+                            let sg = |k: &str| stats_v.get(k).and_then(|v| v.as_u64());
                             let sf = |k: &str| stats_v.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
                             let sb = |k: &str| stats_v.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
                             let ss = |k: &str| stats_v.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            // PSS memory / limit
-                            let pss = sg("pss_bytes");
-                            let mlim = sg("memory_limit_bytes");
-                            if mlim > 0 {
-                                ui.set_stat_pss_label(format!("{} / {}", fmt_bytes(pss), fmt_bytes(mlim)).into());
-                                ui.set_stat_pss_pct(pct_of(pss as f64, mlim as f64));
-                                let src = if ss("memory_limit_source") == "cgroup" { "cgroup" } else { "host RAM" };
-                                ui.set_stat_pss_detail(format!(
-                                    "OpenBot PSS ({} processes) · system {} used, {} available\nLimit: {} ({})",
-                                    sg("process_count"), fmt_bytes(sg("memory_used_bytes")), fmt_bytes(sg("memory_available_bytes")), fmt_bytes(mlim), src
-                                ).into());
+                            let level_label = |l: &str| -> &'static str {
+                                match l { "severe" => "under strain", "elevated" => "busy", _ => "healthy" }
+                            };
+                            // ---- CPU (T3 Machine load: utilization %) ----
+                            let cpu_util = stats_v.get("cpu_utilization").and_then(|v| v.as_f64());
+                            let cpu_level = { let l = ss("cpu_pressure"); if l.is_empty() { "none".into() } else { l } };
+                            if let Some(u) = cpu_util {
+                                ui.set_stat_cpu_label(format!("{:.0}%", u).into());
+                                ui.set_stat_cpu_pct(u.clamp(0.0, 100.0) as f32);
                             } else {
-                                ui.set_stat_pss_label("— / —".into());
-                                ui.set_stat_pss_pct(0.0);
-                                ui.set_stat_pss_detail("Waiting for memory sample…".into());
-                            }
-                            // Storage
-                            let sused = sg("storage_used_bytes");
-                            let stotal = sg("storage_total_bytes");
-                            if stotal > 0 {
-                                ui.set_stat_storage_label(format!("{} / {}", fmt_bytes(sused), fmt_bytes(stotal)).into());
-                                ui.set_stat_storage_pct(pct_of(sused as f64, stotal as f64));
-                                let path = ss("storage_path");
-                                ui.set_stat_storage_detail(format!(
-                                    "Data directory filesystem · {} available\n{}",
-                                    fmt_bytes(sg("storage_available_bytes")), if path.is_empty() { "data dir".into() } else { path }
-                                ).into());
-                            } else {
-                                ui.set_stat_storage_label("— / —".into());
-                                ui.set_stat_storage_pct(0.0);
-                                ui.set_stat_storage_detail("Storage sample unavailable.".into());
-                            }
-                            // Context window
-                            let cused = sg("context_used_tokens");
-                            let climit = sg("context_limit_tokens");
-                            if climit > 0 {
-                                let tilde = if sb("context_estimated") { "~" } else { "" };
-                                ui.set_stat_context_label(format!("{}{} / {}", tilde, fmt_tokens(cused), fmt_tokens(climit)).into());
-                                ui.set_stat_context_pct(pct_of(cused as f64, climit as f64));
-                                ui.set_stat_context_detail(format!(
-                                    "Estimated from instructions + last 12 messages ({} in context)\nLimit from model metadata · 128k default if unreported",
-                                    sg("context_messages")
-                                ).into());
-                            } else {
-                                ui.set_stat_context_label("— / —".into());
-                                ui.set_stat_context_pct(0.0);
-                                ui.set_stat_context_detail("Select an agent to estimate its context window.".into());
-                            }
-                            // CPU
-                            let cused_cores = sf("cpu_used_cores");
-                            let climit_cores = sf("cpu_limit_cores");
-                            if climit_cores > 0.0 {
-                                let unit = if (climit_cores - 1.0).abs() < 0.05 { "core" } else { "cores" };
-                                ui.set_stat_cpu_label(format!("{} / {} {}", fmt_cores(cused_cores), fmt_cores(climit_cores), unit).into());
-                                ui.set_stat_cpu_pct(pct_of(cused_cores, climit_cores));
-                                ui.set_stat_cpu_detail(format!(
-                                    "Host {:.0}% · {} logical CPUs\nOpenBot processes {:.1}% (100% = one full core)",
-                                    sf("cpu_host_percent"), sg("cpu_count"), sf("process_cpu_percent")
-                                ).into());
-                            } else {
-                                ui.set_stat_cpu_label("— / —".into());
+                                ui.set_stat_cpu_label("Unavailable".into());
                                 ui.set_stat_cpu_pct(0.0);
-                                ui.set_stat_cpu_detail("CPU sample unavailable.".into());
                             }
-                            ui.set_stat_sampled_detail(format!("Sampled by openbotd · {}", chrono::Local::now().format("%H:%M:%S")).into());
+                            ui.set_stat_cpu_level(cpu_level.clone().into());
+                            ui.set_stat_cpu_detail(format!(
+                                "{} logical CPUs · host {:.0}% · OpenBot {:.1}% · {:.1} / {} cores ({})",
+                                sg("cpu_count").unwrap_or(0), sf("cpu_host_percent"), sf("process_cpu_percent"),
+                                sf("cpu_used_cores"), fmt_cores(sf("cpu_limit_cores")), level_label(&cpu_level)
+                            ).into());
+
+                            // ---- Memory (used / total) ----
+                            let mtotal = sg("total_memory_bytes").unwrap_or(0);
+                            let mused = sg("used_memory_bytes").unwrap_or(0);
+                            let mavail = sg("available_memory_bytes").unwrap_or(0);
+                            let mlim = sg("memory_limit_bytes").unwrap_or(0);
+                            let mem_level = { let l = ss("memory_pressure"); if l.is_empty() { "none".into() } else { l } };
+                            if mtotal > 0 {
+                                ui.set_stat_mem_label(format!("{} / {}", fmt_bytes(mused), fmt_bytes(mtotal)).into());
+                                ui.set_stat_mem_pct(pct_of(mused as f64, mtotal as f64));
+                            } else {
+                                ui.set_stat_mem_label("—".into());
+                                ui.set_stat_mem_pct(0.0);
+                            }
+                            ui.set_stat_mem_level(mem_level.clone().into());
+                            ui.set_stat_mem_detail(format!(
+                                "{} available · cgroup/host limit {} ({}) · {}",
+                                fmt_bytes(mavail), fmt_bytes(mlim), if ss("memory_limit_source") == "cgroup" { "cgroup" } else { "host RAM" }, level_label(&mem_level)
+                            ).into());
+
+                            // ---- Disk (used / total) ----
+                            let sused = sg("storage_used_bytes").unwrap_or(0);
+                            let stotal = sg("storage_total_bytes").unwrap_or(0);
+                            let savail = sg("storage_available_bytes").unwrap_or(0);
+                            let disk_level = { let l = ss("disk_pressure"); if l.is_empty() { "none".into() } else { l } };
+                            if stotal > 0 {
+                                ui.set_stat_disk_label(format!("{} / {}", fmt_bytes(sused), fmt_bytes(stotal)).into());
+                                ui.set_stat_disk_pct(pct_of(sused as f64, stotal as f64));
+                            } else {
+                                ui.set_stat_disk_label("—".into());
+                                ui.set_stat_disk_pct(0.0);
+                            }
+                            ui.set_stat_disk_level(disk_level.clone().into());
+                            ui.set_stat_disk_detail(format!(
+                                "{} free · {} · {}",
+                                fmt_bytes(savail), if ss("storage_path").is_empty() { "data directory".into() } else { ss("storage_path") }, level_label(&disk_level)
+                            ).into());
+
+                            // ---- Context window (provider-reported only, never estimated) ----
+                            let cavail = sb("context_available");
+                            let cused = sg("context_used_tokens");
+                            let climit = sg("context_limit_tokens").filter(|v| *v > 0);
+                            let cthresh = sg("context_auto_compact_threshold").filter(|v| *v > 0);
+                            let mut ctx_level = "none".to_string();
+                            let mut ctx_pct = 0.0f32;
+                            let mut ctx_tick = -1.0f32;
+                            if cavail {
+                                let used = cused.unwrap_or(0);
+                                if let Some(max) = climit {
+                                    ctx_pct = pct_of(used as f64, max as f64);
+                                    ui.set_stat_ctx_label(format!("{} / {}", fmt_tokens(used), fmt_tokens(max)).into());
+                                    if let Some(th) = cthresh {
+                                        if th > 0 && th < max { ctx_tick = pct_of(th as f64, max as f64); }
+                                    }
+                                } else {
+                                    ui.set_stat_ctx_label(fmt_tokens(used).into());
+                                }
+                                ctx_level = if ctx_pct >= 90.0 { "severe".into() } else if ctx_pct >= 80.0 { "elevated".into() } else { "none".into() };
+                            } else {
+                                ui.set_stat_ctx_label("—".into());
+                            }
+                            ui.set_stat_ctx_available(cavail);
+                            ui.set_stat_ctx_pct(ctx_pct);
+                            ui.set_stat_ctx_tick(ctx_tick);
+                            ui.set_stat_ctx_level(ctx_level.into());
+                            let ctx_detail = if cavail {
+                                let mut lines: Vec<String> = Vec::new();
+                                let src = ss("context_source");
+                                let mdl = ss("context_model");
+                                let upd = sg("context_updated_at").and_then(|t| chrono::DateTime::from_timestamp(t as i64, 0))
+                                    .map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S").to_string()).unwrap_or_default();
+                                let mut head = format!("Reported by {}", if src.is_empty() { "provider" } else { &src });
+                                if !mdl.is_empty() { head.push_str(&format!(" · {}", pretty_model(&mdl))); }
+                                if !upd.is_empty() { head.push_str(&format!(" · {}", upd)); }
+                                let status = ss("context_report_status");
+                                if status == "partial" { head.push_str(" · partial report"); }
+                                lines.push(head);
+                                let input = sg("context_input_tokens").unwrap_or(0);
+                                let cached = sg("context_cached_input_tokens").unwrap_or(0);
+                                let cache_w = sg("context_cache_creation_tokens").unwrap_or(0);
+                                let output = sg("context_output_tokens").unwrap_or(0);
+                                let reasoning = sg("context_reasoning_tokens").unwrap_or(0);
+                                if input > 0 || output > 0 || cached > 0 {
+                                    let mut io = format!("Input {} ({} cached", fmt_tokens(input), fmt_tokens(cached));
+                                    if cache_w > 0 { io.push_str(&format!(", {} cache write", fmt_tokens(cache_w))); }
+                                    io.push_str(&format!(") · Output {}", fmt_tokens(output)));
+                                    if reasoning > 0 { io.push_str(&format!(" · Reasoning {}", fmt_tokens(reasoning))); }
+                                    lines.push(io);
+                                }
+                                if let Some(th) = cthresh { lines.push(format!("Auto-compaction threshold {}", fmt_tokens(th))); }
+                                if let Some(c) = stats_v.get("context_cost_usd").and_then(|v| v.as_f64()) {
+                                    if c > 0.0 { lines.push(format!("Turn cost {}", fmt_cost(c))); }
+                                }
+                                lines.join("\n")
+                            } else {
+                                "No provider-reported token usage yet. Send a message with Pi, OpenCode, Claude Code, Codex, an ACP harness or T3 Code; the gauge only shows real provider counters.".into()
+                            };
+                            ui.set_stat_ctx_detail(ctx_detail.into());
+                            ui.set_stat_machine_detail(format!(
+                                "PSS {} · RSS {} · {} OpenBot processes · process CPU {:.1}% (100% = one core) · memory limit via {}",
+                                fmt_bytes(sg("pss_bytes").unwrap_or(0)), fmt_bytes(sg("rss_bytes").unwrap_or(0)),
+                                sg("process_count").unwrap_or(0), sf("process_cpu_percent"), if ss("memory_limit_source") == "cgroup" { "cgroup" } else { "host" }
+                            ).into());
+                            ui.set_stat_sampled_detail(format!("Sampled by openbotd · {} · live host readings", chrono::Local::now().format("%H:%M:%S")).into());
                         }
 
                         // Agent profile drawer (description, instructions, workspace file)
@@ -1642,7 +1868,7 @@ fn main() {
                             }
                             ui.set_agent_edit_harness_name(sel_harness_name_s.clone().into());
                             ui.set_agent_edit_model(sel_model_c.clone().into());
-                            ui.set_agent_edit_effort(sel_effort_early.clone().into());
+                            ui.set_agent_edit_effort(selected_effort_c.clone().into());
                             ui.set_agent_edit_workspace(a.get("workspace").and_then(|v| v.as_str()).unwrap_or("").into());
                             if !fd {
                                 if let Some(f) = instr_file_v.as_ref() {
@@ -1751,6 +1977,7 @@ fn main() {
                             status: m.get("status").and_then(|v| v.as_str()).unwrap_or("").into(),
                             sep: seps.get(mi).cloned().unwrap_or_default().into(),
                             dark_text: chat_dark,
+                            usage: format_message_usage(m).into(),
                         }).collect::<Vec<_>>())));
                         ui.set_selected_agent_id(sel.clone().into());
                         ui.set_daemon_ok(daemon_ok);
@@ -1828,6 +2055,7 @@ fn main() {
                             ui.set_compact_actions(settings_rc.get("compact_actions").and_then(|v| v.as_bool()).unwrap_or(true));
                             ui.set_show_steps(settings_rc.get("show_steps").and_then(|v| v.as_bool()).unwrap_or(true));
                             ui.set_show_resource_stats(settings_rc.get("show_resource_stats").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_context_handoff(settings_rc.get("context_handoff").and_then(|v| v.as_bool()).unwrap_or(true));
                             ui.set_notify_failures(settings_rc.get("notify_failures").and_then(|v| v.as_bool()).unwrap_or(true));
                             ui.set_notify_task_replies(settings_rc.get("notify_task_replies").and_then(|v| v.as_bool()).unwrap_or(true));
                             ui.set_startup_on(settings_rc.get("launch_at_startup").and_then(|v| v.as_bool()).unwrap_or(false));
@@ -2377,7 +2605,28 @@ fn main() {
         });
     }
     {
-        let w1 = ui.as_weak(); ui.on_refresh_models(move |id| { spawn_action(&w1, &format!("/api/harnesses/{}/models?refresh=1", id), None, "Live models"); });
+        let shared_rm = shared.clone(); let wake_rm = wake.clone();
+        ui.on_refresh_models(move |id| {
+            let hid = id.to_string();
+            {
+                let mut sh = shared_rm.lock().unwrap();
+                sh.models_loading = true;
+                sh.models_loading_harness = hid.clone();
+            }
+            wake_rm.notify_one();
+            let shared_c = shared_rm.clone(); let wake_c = wake_rm.clone();
+            spawn_client(move |client| async move {
+                let fetched = client.get(&format!("/api/harnesses/{}/models?refresh=1", hid)).await
+                    .and_then(|v| v.as_array().cloned());
+                {
+                    let mut sh = shared_c.lock().unwrap();
+                    sh.models_loading = false;
+                    sh.models_loading_harness.clear();
+                    if let Some(models) = fetched { sh.models_override = Some((hid.clone(), models)); }
+                }
+                wake_c.notify_one();
+            });
+        });
         let w2 = ui.as_weak(); ui.on_download_harness(move |id| { spawn_action(&w2, &format!("/api/harnesses/{id}/download"), Some(json!({})), "Harness download"); });
         let w3 = ui.as_weak(); ui.on_check_harness(move |id| { spawn_action(&w3, &format!("/api/harnesses/{id}/check-update"), Some(json!({})), "Update check"); });
         let w4 = ui.as_weak(); ui.on_start_tunnel(move |mode| { spawn_action(&w4, "/api/tunnels/cloudflare/start", Some(json!({"mode": mode.to_string()})), "Cloudflare tunnel"); });

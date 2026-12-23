@@ -146,6 +146,15 @@ async fn require_auth(st: &AppState, h: &HeaderMap) -> Result<(), StatusCode> {
 
 // ---------- handlers ----------
 
+async fn shutdown(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Value>, StatusCode> {
+    require_auth(&st, &h).await?;
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        std::process::exit(0);
+    });
+    Ok(Json(json!({"ok": true, "shutting_down": true})))
+}
+
 async fn health() -> Json<Value> {
     Json(json!({"ok": true, "name": "openbot-alt", "protocol_version": PROTOCOL_VERSION, "version": env!("CARGO_PKG_VERSION")}))
 }
@@ -227,16 +236,17 @@ async fn pair(State(st): State<AppState>, Json(req): Json<PairRequest>) -> Resul
 async fn stats(State(st): State<AppState>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Result<Json<ob_core::stats::ResourceStats>, StatusCode> {
     require_auth(&st, &h).await?;
     let mut s = ob_core::stats::collect(&ob_core::data_dir());
-    let limit = q.get("context_limit").and_then(|v| v.parse::<u64>().ok());
-    let cfg = st.cfg.lock().await.clone();
     let agent = q.get("agent_id").filter(|id| !id.is_empty()).and_then(|id| st.store.agent(id));
-    match agent.as_ref() {
-        Some(a) => {
-            let msgs = st.store.messages(&a.id, 200);
-            ob_core::stats::apply_context(&mut s, Some(a), &cfg, &msgs, limit);
+    let mut usage = agent.as_ref().and_then(|a| ob_core::usage::load_latest_usage(&a.id));
+    // The GUI passes the selected model's fetched context window; merge it only
+    // when the provider turn did not report a window itself. Never invent one.
+    let limit = q.get("context_limit").and_then(|v| v.parse::<u64>().ok()).filter(|v| *v > 0);
+    if let Some(u) = usage.as_mut() {
+        if u.max_tokens.is_none() && limit.is_some() {
+            u.max_tokens = limit;
         }
-        None => ob_core::stats::apply_context(&mut s, None, &cfg, &[], limit),
     }
+    ob_core::stats::apply_usage(&mut s, usage.as_ref());
     Ok(Json(s))
 }
 
@@ -269,7 +279,14 @@ async fn harness_models(State(st): State<AppState>, h: HeaderMap, AxPath(id): Ax
                 Ok(list) => list.into_iter().map(|m| {
                     let mut mi = ModelInfo { harness_id: id.clone(), id: m.id.clone(), name: if m.name.is_empty() { m.id.clone() } else { m.name }, ..Default::default() };
                     mi.source = "live:acp session/new".into();
+                    mi.description = m.description;
                     mi.reasoning_efforts = m.reasoning_efforts;
+                    mi.default_reasoning_effort = if m.default_effort.is_empty() { "medium".into() } else { m.default_effort };
+                    mi.reasoning_effort_configurable = mi.reasoning_efforts.len() > 1;
+                    mi.context_window = m.context_window;
+                    mi.max_output = m.max_output;
+                    mi.auto_compact_threshold = m.auto_compact_threshold;
+                    mi.vision = m.vision;
                     mi.fetched_at = now_ts();
                     mi
                 }).collect(),
@@ -680,7 +697,7 @@ async fn send_message(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPa
         let _ = st.tx.send(ServerEvent { kind: "agent.updated".into(), agent_id: Some(agent.id.clone()), payload: json!({"agent": agent}) });
     }
     let msg = ChatMessage { id: uuid::Uuid::new_v4().to_string(), agent_id: id.clone(), role: "user".into(),
-        text: req.text, ts: now_ts(), status: "pending".into() };
+        text: req.text, ts: now_ts(), status: "pending".into(), usage: None };
     st.store.put_message(msg.clone()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     st.store.enqueue(&id, &msg.id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let _ = st.tx.send(ServerEvent { kind: "message.queued".into(), agent_id: Some(id), payload: json!({"id": msg.id}) });
@@ -1027,6 +1044,7 @@ async fn settings_get(State(st): State<AppState>, h: HeaderMap) -> Result<Json<V
         "send_shortcut": cfg.send_shortcut, "sort_chats": cfg.sort_chats,
         "compact_actions": cfg.compact_actions, "show_steps": cfg.show_steps,
         "show_resource_stats": cfg.show_resource_stats,
+        "context_handoff": cfg.context_handoff,
         "notify_failures": cfg.notify_failures, "notify_task_replies": cfg.notify_task_replies,
         "launch_at_startup": cfg.launch_at_startup, "show_tray": cfg.show_tray,
         "notch_idle": cfg.notch_idle, "notch_greeting": cfg.notch_greeting, "notch_on_top": cfg.notch_on_top,
@@ -1088,6 +1106,7 @@ async fn settings_post(State(st): State<AppState>, h: HeaderMap, Json(body): Jso
     if let Some(v) = body.get("compact_actions").and_then(|v| v.as_bool()) { cfg.compact_actions = v; }
     if let Some(v) = body.get("show_steps").and_then(|v| v.as_bool()) { cfg.show_steps = v; }
     if let Some(v) = body.get("show_resource_stats").and_then(|v| v.as_bool()) { cfg.show_resource_stats = v; }
+    if let Some(v) = body.get("context_handoff").and_then(|v| v.as_bool()) { cfg.context_handoff = v; }
     if let Some(v) = body.get("notify_failures").and_then(|v| v.as_bool()) { cfg.notify_failures = v; }
     if let Some(v) = body.get("notify_task_replies").and_then(|v| v.as_bool()) { cfg.notify_task_replies = v; }
     if let Some(v) = body.get("launch_at_startup").and_then(|v| v.as_bool()) { cfg.launch_at_startup = v; }
@@ -1169,7 +1188,7 @@ async fn ws_task(socket: axum::extract::ws::WebSocket, st: AppState) {
                                 let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
                                 let agent_id = v.get("agent_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
                                 if !text.is_empty() && !agent_id.is_empty() {
-                                    let m = ChatMessage { id: uuid::Uuid::new_v4().to_string(), agent_id: agent_id.clone(), role: "user".into(), text, ts: now_ts(), status: "pending".into() };
+                                    let m = ChatMessage { id: uuid::Uuid::new_v4().to_string(), agent_id: agent_id.clone(), role: "user".into(), text, ts: now_ts(), status: "pending".into(), usage: None };
                                     let _ = st.store.put_message(m.clone());
                                     let _ = st.store.enqueue(&agent_id, &m.id);
                                 }
@@ -1185,6 +1204,34 @@ async fn ws_task(socket: axum::extract::ws::WebSocket, st: AppState) {
 }
 
 // ---------- orchestration worker ----------
+
+/// Model metadata for a turn (fetched catalogue first, curated fallback next).
+/// Only real metadata is used: no guessed context windows.
+async fn resolve_model_meta(st: &AppState, harness: &str, model: &str) -> Option<ModelInfo> {
+    let hid = harness::normalize_harness_id(harness);
+    {
+        let cache = st.model_cache.lock().await;
+        if let Some((_at, list)) = cache.get(hid) {
+            if let Some(m) = list.iter().find(|m| m.id == model || (model.is_empty() && m.is_default)) {
+                return Some(m.clone());
+            }
+        }
+    }
+    let fb = harness::fallback_models(hid);
+    if let Some(m) = fb.iter().find(|m| m.id == model || (model.is_empty() && m.is_default)).cloned() {
+        return Some(m);
+    }
+    // No cached catalogue yet (e.g. a turn submitted from the API or Android
+    // before the GUI opened the picker): fetch live metadata once and cache it
+    // so provider-reported usage can be paired with the real context window.
+    if let Some(def) = harness::harness_def(hid) {
+        let list = st.registry.live_models(def.id).await;
+        let found = list.iter().find(|m| m.id == model || (model.is_empty() && m.is_default)).cloned();
+        st.model_cache.lock().await.insert(hid.to_string(), (Instant::now(), list));
+        if found.is_some() { return found; }
+    }
+    None
+}
 
 async fn orchestration_loop(st: AppState) {
     // Per-agent serialization: one in-flight turn per agent (FIFO order within
@@ -1209,37 +1256,143 @@ async fn orchestration_loop(st: AppState) {
             let in_flight_c = in_flight.clone();
             tokio::spawn(async move {
                 let cfg = stc.cfg.lock().await.clone();
-                let history = stc.store.messages(&ag.id, 80);
-                let mut prior_msgs: Vec<&ChatMessage> = history.iter()
-                    .filter(|m| m.id != mid && (m.role == "user" || m.role == "assistant")).collect();
-                if prior_msgs.len() > 12 { prior_msgs = prior_msgs[prior_msgs.len() - 12..].to_vec(); }
-                let prior: Vec<(String, String)> = prior_msgs.iter().map(|m| (m.role.clone(), m.text.clone())).collect();
+                let history = stc.store.messages(&ag.id, 200);
+                let prior_msgs: Vec<&ChatMessage> = history.iter()
+                    .filter(|m| m.id != mid && (m.role == "user" || m.role == "assistant") && !m.text.trim().is_empty())
+                    .collect();
+                let mut prior: Vec<(String, String)> = prior_msgs.iter().map(|m| (m.role.clone(), m.text.clone())).collect();
+
+                let meta = resolve_model_meta(&stc, &ag.harness, &ag.model).await;
+                let context_window = meta.as_ref().and_then(|m| m.context_window);
+                let auto_compact = meta.as_ref().and_then(|m| m.auto_compact_threshold);
+                let reasoning_supported = meta.as_ref().map(|m| {
+                    m.reasoning_effort_configurable && m.reasoning_efforts.len() != 1
+                }).unwrap_or_else(|| harness::normalize_harness_id(&ag.harness) != "opencode");
+                // Resolve the effective effort against the model's real options
+                // (T3-style selection transition): never send an unsupported
+                // thinking variant to a provider.
+                let mut run_agent = ag.clone();
+                if let Some(m) = meta.as_ref() {
+                    if !m.reasoning_efforts.is_empty() && !m.reasoning_efforts.iter().any(|e| e == &run_agent.reasoning_effort) {
+                        run_agent.reasoning_effort = if m.reasoning_efforts.iter().any(|e| e == &m.default_reasoning_effort) {
+                            m.default_reasoning_effort.clone()
+                        } else if m.reasoning_efforts.iter().any(|e| e == "medium") {
+                            "medium".into()
+                        } else if m.reasoning_efforts.iter().any(|e| e == "high") {
+                            "high".into()
+                        } else { m.reasoning_efforts[0].clone() };
+                    }
+                }
+
+                // T3 Code-style native session continuity + provider-switch context handoff.
+                let mut sess = ob_core::usage::load_session(&ag.id);
+                let same_selection = sess.harness == ag.harness && sess.model == ag.model;
+                let selection_changed = !sess.harness.is_empty() && !same_selection;
+                let prev_label = if sess.harness.is_empty() { String::new() } else {
+                    ob_core::usage::provider_label(&sess.harness, &sess.model)
+                };
+                let new_label = ob_core::usage::provider_label(&ag.harness, &ag.model);
+                let has_prior = !prior.is_empty();
+                let handoff_switch = selection_changed && cfg.context_handoff && has_prior;
+                if selection_changed && !cfg.context_handoff {
+                    // Explicit fresh start when the user turned context handoff off.
+                    prior.clear();
+                }
+                let session_for_run: Option<String> = if same_selection { sess.session_id.clone() } else { None };
+                if handoff_switch {
+                    // Real context only: reset the gauge until the new provider reports tokens.
+                    ob_core::usage::clear_latest_usage(&ag.id);
+                    let hm = ChatMessage {
+                        id: uuid::Uuid::new_v4().to_string(), agent_id: ag.id.clone(), role: "handoff".into(),
+                        text: format!("{} → {}", if prev_label.is_empty() { "Previous provider".into() } else { prev_label.clone() }, new_label.clone()),
+                        ts: now_ts(), status: "done".into(), usage: None,
+                    };
+                    let _ = stc.store.put_message(hm.clone());
+                    let _ = stc.tx.send(ServerEvent { kind: "message.done".into(), agent_id: Some(ag.id.clone()),
+                        payload: json!({"state": "handoff", "id": hm.id, "text": hm.text}) });
+                }
+
+                // Live assistant placeholder: streaming deltas are folded into the
+                // stored message so the polled UI (and Android client) show output
+                // as it arrives instead of waiting for the whole turn.
+                let am_id = uuid::Uuid::new_v4().to_string();
+                let placeholder = ChatMessage {
+                    id: am_id.clone(), agent_id: ag.id.clone(), role: "assistant".into(),
+                    text: String::new(), ts: now_ts(), status: "running".into(), usage: None,
+                };
+                let _ = stc.store.put_message(placeholder.clone());
                 let tx = stc.tx.clone(); let aid = ag.id.clone(); let midc = mid.clone();
+                let store_c = stc.store.clone();
+                let placeholder_c = placeholder.clone();
+                let stream_state = Arc::new(std::sync::Mutex::new((String::new(), Instant::now())));
+                let stream_state_c = stream_state.clone();
                 let on_delta: ob_core::runner::DeltaSink = Arc::new(move |t: &str| {
+                    {
+                        let mut st = stream_state_c.lock().unwrap();
+                        st.0.push_str(t);
+                        if st.1.elapsed() >= Duration::from_millis(280) {
+                            let mut upd = placeholder_c.clone();
+                            upd.text = st.0.clone();
+                            let _ = store_c.put_message(upd);
+                            st.1 = Instant::now();
+                        }
+                    }
                     let _ = tx.send(ServerEvent { kind: "message.delta".into(), agent_id: Some(aid.clone()),
                         payload: json!({"id": midc, "delta": t}) });
                 });
                 let req = ob_core::runner::RunRequest {
-                    agent: &ag, user_text: &ut, prior, cfg: &cfg,
+                    agent: &run_agent, user_text: &ut, prior, cfg: &cfg,
                     registry: stc.registry.as_ref(), secrets: stc.secrets.as_ref(),
+                    session_id: session_for_run.as_deref(),
+                    handoff: handoff_switch,
+                    context_window, auto_compact_threshold: auto_compact,
+                    reasoning_supported,
                 };
                 let result = ob_core::runner::run_prompt(req, on_delta).await;
                 match result {
-                    Ok(text) => {
+                    Ok(outcome) => {
                         let mut done = user_msg.clone(); done.status = "done".into();
                         let _ = stc.store.put_message(done);
-                        let text = ob_core::auth::strip_ansi(&text).trim().to_string();
-                        let am = ChatMessage { id: uuid::Uuid::new_v4().to_string(), agent_id: ag.id.clone(), role: "assistant".into(),
-                            text: if text.is_empty() { "(no output from harness)".into() } else { text }, ts: now_ts(), status: "done".into() };
+                        let text = ob_core::auth::strip_ansi(&outcome.text).trim().to_string();
+                        let usage = outcome.usage.map(|u| u.with_model_meta(context_window, auto_compact));
+                        if let Some(u) = &usage {
+                            ob_core::usage::save_latest_usage(&ag.id, u);
+                        }
+                        let mut next_sess = sess.clone();
+                        next_sess.harness = ag.harness.clone();
+                        next_sess.model = ag.model.clone();
+                        next_sess.session_id = outcome.session_id.clone();
+                        next_sess.updated_at = now_ts();
+                        if handoff_switch {
+                            next_sess.handoffs = next_sess.handoffs.saturating_add(1);
+                            next_sess.last_handoff_at = now_ts();
+                            next_sess.last_handoff_from = prev_label.clone();
+                            next_sess.last_handoff_to = new_label.clone();
+                        }
+                        ob_core::usage::save_session(&ag.id, &next_sess);
+                        let am = ChatMessage { id: am_id.clone(), agent_id: ag.id.clone(), role: "assistant".into(),
+                            text: if text.is_empty() { "(no output from harness)".into() } else { text }, ts: now_ts(), status: "done".into(),
+                            usage: usage.clone() };
                         let _ = stc.store.put_message(am.clone());
                         let _ = stc.tx.send(ServerEvent { kind: "message.done".into(), agent_id: Some(ag.id.clone()),
-                            payload: json!({"state": "responded", "id": am.id, "text": am.text}) });
+                            payload: json!({"state": "responded", "id": am.id, "text": am.text, "usage": usage}) });
                     }
                     Err(e) => {
                         let mut failed = user_msg.clone(); failed.status = "failed".into();
                         let _ = stc.store.put_message(failed);
+                        // A failed handoff should not resume the previous provider's stale session.
+                        if selection_changed || handoff_switch {
+                            let mut next_sess = sess.clone();
+                            next_sess.harness = ag.harness.clone();
+                            next_sess.model = ag.model.clone();
+                            next_sess.session_id = None;
+                            next_sess.updated_at = now_ts();
+                            ob_core::usage::save_session(&ag.id, &next_sess);
+                        }
+                        // Drop the streaming placeholder so only the failure card remains.
+                        let _ = stc.store.remove_message(&am_id);
                         let em = ChatMessage { id: uuid::Uuid::new_v4().to_string(), agent_id: ag.id.clone(), role: "system".into(),
-                            text: format!("error: {e:#}"), ts: now_ts(), status: "done".into() };
+                            text: format!("{e:#}"), ts: now_ts(), status: "done".into(), usage: None };
                         let _ = stc.store.put_message(em);
                         let _ = stc.tx.send(ServerEvent { kind: "message.failed".into(), agent_id: Some(ag.id.clone()), payload: json!({"error": format!("{e:#}")}) });
                     }
@@ -1360,10 +1513,15 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Seed the CPU sampler before serving so the first /api/stats response has
+    // a real utilization reading (T3 Code samples continuously too).
+    let _ = ob_core::stats::collect(&ob_core::data_dir());
+
     let app = Router::new()
         .route("/health", get(health))
         .route("/api/info", get(info))
         .route("/api/stats", get(stats))
+        .route("/api/shutdown", post(shutdown))
         .route("/api/pair/start", post(pair_start))
         .route("/api/pair", post(pair))
         .route("/api/harnesses", get(harnesses))

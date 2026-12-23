@@ -143,6 +143,7 @@ class ApiClient(
         }
         return post("/api/harnesses/$harnessId/auth/logout", payload) { it.toString() }
     }
+    suspend fun stats(agentId: String): Result<ResourceStats> = get("/api/stats?agent_id=$agentId")
     suspend fun tunnels(): Result<TunnelStatus> = get("/api/tunnels")
     suspend fun notch(): Result<NotchPresentation> = get("/api/notch")
 
